@@ -56,6 +56,18 @@ export async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
+    -- El nombre de cada provincia — a diferencia de las discotecas, esta
+    -- lista SOLO la puede ampliar un admin (ver POST /api/provinces); un
+    -- organizador solo puede elegir entre las que ya existan, no crear
+    -- nuevas al vuelo. Un cliente puede filtrar "Explorar" por provincia;
+    -- si no elige ninguna, ve todo, como hasta ahora.
+    CREATE TABLE IF NOT EXISTS provinces (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     -- Qué validadores puede validar entradas de qué discoteca. Antes un
     -- 'validador' podía validar CUALQUIER fiesta — ahora solo las de las
     -- discotecas donde el organizador (o un admin) lo haya añadido aquí
@@ -127,6 +139,10 @@ export async function initDb() {
       -- hasta ahora). Con un valor = exclusiva para quien pertenezca a
       -- esa residencia; el resto de la gente ni la ve en el listado.
       residencia_id INTEGER REFERENCES residencias(id),
+      -- Provincia de la fiesta — obligatoria a partir de esta función
+      -- (se exige en POST /api/events), pero nullable aquí en la base de
+      -- datos para no romper las fiestas que ya existieran de antes.
+      province_id INTEGER REFERENCES provinces(id),
       -- Cuándo se "borró" desde el punto de vista del organizador — no es
       -- un borrado de verdad (eso rompería la entrada de quien ya la
       -- compró), solo hace que deje de aparecer en "Tus fiestas". Solo
@@ -298,6 +314,7 @@ export async function initDb() {
     -- rellena al introducir el código de una residencia en la app.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS residencia_id INTEGER REFERENCES residencias(id);
     ALTER TABLE events ADD COLUMN IF NOT EXISTS residencia_id INTEGER REFERENCES residencias(id);
+    ALTER TABLE events ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
     ALTER TABLE events ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS limit_one_per_buyer BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS base_price_cents INTEGER;
@@ -320,6 +337,7 @@ export async function initDb() {
     -- "sala vintage" como dos discotecas distintas.
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_nickname_lower ON users (LOWER(nickname));
     CREATE UNIQUE INDEX IF NOT EXISTS idx_venues_name_lower ON venues (LOWER(name));
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_provinces_name_lower ON provinces (LOWER(name));
 
     CREATE INDEX IF NOT EXISTS idx_events_organizer ON events(organizer_id);
     CREATE INDEX IF NOT EXISTS idx_tickets_event ON tickets(event_id);
@@ -329,6 +347,7 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_loyalty_user ON loyalty_transactions(user_id);
     CREATE INDEX IF NOT EXISTS idx_users_residencia ON users(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_events_residencia ON events(residencia_id);
+    CREATE INDEX IF NOT EXISTS idx_events_province ON events(province_id);
     CREATE INDEX IF NOT EXISTS idx_merchandise_residencia ON merchandise(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_merch_orders_buyer ON merchandise_orders(buyer_id);
     CREATE INDEX IF NOT EXISTS idx_merch_orders_merch ON merchandise_orders(merchandise_id);

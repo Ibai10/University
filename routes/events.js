@@ -49,8 +49,9 @@ export async function ticketStatsFor(eventId) {
 
 async function withAvailability(event) {
   const { sold, validated, soldViaRrpp, soldViaRrppCash, soldViaRrppReferral } = await ticketStatsFor(event.id);
-  const { residencia_name, ...rest } = event;
+  const { residencia_name, province_name, ...rest } = event;
   const residencia = event.residencia_id ? { id: event.residencia_id, name: residencia_name } : null;
+  const province = event.province_id ? { id: event.province_id, name: province_name } : null;
   return {
     ...rest,
     sold,
@@ -60,6 +61,7 @@ async function withAvailability(event) {
     soldViaRrppReferral,
     available: Math.max(0, event.capacity - sold),
     residencia,
+    province,
   };
 }
 
@@ -196,9 +198,10 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
       if (!venueName) return res.json([]);
 
       const { rows } = await pool.query(
-        `SELECT events.*, residencias.name AS residencia_name
+        `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
          FROM events
          LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
          WHERE events.status = 'published' AND events.category = $1
          ORDER BY events.event_date ASC, events.event_time ASC`,
         [venueName]
@@ -225,9 +228,10 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
       }
 
       const { rows } = await pool.query(
-        `SELECT events.*, residencias.name AS residencia_name
+        `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
          FROM events
          LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
          WHERE events.status = 'published' AND events.category = ANY($1)
          ORDER BY events.event_date ASC, events.event_time ASC`,
         [venueNames]
@@ -236,11 +240,12 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
       return res.json(withStats);
     }
 
-    const { category, q } = req.query;
+    const { category, q, province_id } = req.query;
     let sql = `
-      SELECT events.*, residencias.name AS residencia_name
+      SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
       FROM events
       LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
       WHERE events.status = 'published'
     `;
     const params = [];
@@ -259,6 +264,12 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
     if (category && category !== "Todas") {
       params.push(category);
       sql += ` AND events.category = $${params.length}`;
+    }
+    // Filtro por provincia — si no se manda, se ven fiestas de todas las
+    // provincias, exactamente como hasta ahora (no filtra nada).
+    if (province_id) {
+      params.push(province_id);
+      sql += ` AND events.province_id = $${params.length}`;
     }
     if (q) {
       params.push(`%${q}%`, `%${q}%`);
@@ -298,16 +309,18 @@ eventsRouter.get("/mine", requireAuth, async (req, res, next) => {
       const venueName = venueResult.rows[0]?.name;
       if (!venueName) return res.json([]);
 
-      sql = `SELECT events.*, residencias.name AS residencia_name
+      sql = `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
              FROM events
              LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
              WHERE events.category = $1 AND events.archived_at IS NULL
              ORDER BY events.created_at DESC`;
       params = [venueName];
     } else {
-      sql = `SELECT events.*, residencias.name AS residencia_name
+      sql = `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
              FROM events
              LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
              WHERE events.organizer_id = $1 AND events.archived_at IS NULL
              ORDER BY events.created_at DESC`;
       params = [req.user.id];
@@ -330,10 +343,11 @@ eventsRouter.get("/mine", requireAuth, async (req, res, next) => {
 eventsRouter.get("/others", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT events.*, residencias.name AS residencia_name,
+      `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name,
               users.name AS organizer_name, users.nickname AS organizer_nickname
        FROM events
        LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
        LEFT JOIN users ON users.id = events.organizer_id
        WHERE events.organizer_id != $1 AND events.archived_at IS NULL
        ORDER BY events.created_at DESC`,
@@ -356,9 +370,10 @@ eventsRouter.get("/others", requireAuth, requireRole("admin"), async (req, res, 
 eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT events.*, residencias.name AS residencia_name
+      `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
        FROM events
        LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN provinces ON provinces.id = events.province_id
        WHERE events.id = $1`,
       [req.params.id]
     );
@@ -386,7 +401,7 @@ eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
 // comprobación de verdad, por si alguien se salta la app).
 eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
   try {
-    const { title, description, location, event_date, event_time, end_time, price, capacity, image, residencia_id } =
+    const { title, description, location, event_date, event_time, end_time, price, capacity, image, residencia_id, province_id } =
       req.body || {};
     let { category } = req.body || {};
     const limitOnePerBuyer = req.body?.limit_one_per_buyer === true;
@@ -409,6 +424,13 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
     }
     if (!end_time || !/^\d{2}:\d{2}$/.test(end_time)) {
       return res.status(400).json({ error: "end_time (la hora de fin) es obligatoria, con formato HH:MM." });
+    }
+    if (!province_id) {
+      return res.status(400).json({ error: "province_id (la provincia) es obligatoria." });
+    }
+    const provinceResult = await pool.query("SELECT id, name FROM provinces WHERE id = $1", [province_id]);
+    if (!provinceResult.rows[0]) {
+      return res.status(400).json({ error: "Esa provincia no existe." });
     }
     if (end_time === event_time) {
       return res.status(400).json({ error: "La hora de fin no puede ser igual a la de inicio." });
@@ -456,13 +478,15 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
     }
 
     const { rows } = await pool.query(
-      `INSERT INTO events (organizer_id, title, category, description, location, event_date, event_time, end_time, price_cents, base_price_cents, commission_percent, capacity, image_base64, residencia_id, limit_one_per_buyer)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      `INSERT INTO events (organizer_id, title, category, description, location, event_date, event_time, end_time, price_cents, base_price_cents, commission_percent, capacity, image_base64, residencia_id, limit_one_per_buyer, province_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING *`,
-      [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, image || null, residenciaId, limitOnePerBuyer]
+      [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, image || null, residenciaId, limitOnePerBuyer, provinceResult.rows[0].id]
     );
 
-    res.status(201).json(await withAvailability({ ...rows[0], residencia_name: residenciaName }));
+    res.status(201).json(
+      await withAvailability({ ...rows[0], residencia_name: residenciaName, province_name: provinceResult.rows[0].name })
+    );
   } catch (err) {
     next(err);
   }

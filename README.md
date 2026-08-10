@@ -138,6 +138,30 @@ datos, no el token — si un admin te asciende a `organizador`, puedes
 publicar fiestas al momento, sin tener que cerrar sesión y volver a
 entrar.
 
+## Provincias: filtrar Explorar, obligatorias al publicar
+
+Mismo patrón que las discotecas (una lista abierta, con nombre único),
+pero con una diferencia clave a propósito: **solo un admin puede crear
+provincias** (`POST /api/provinces`) — un organizador no puede añadir
+una nueva al vuelo desde el formulario de publicar, solo elegir entre
+las que ya existan.
+
+- **`GET /api/provinces`** es pública — no hace falta ni haber iniciado
+  sesión, rellena tanto el filtro de "Explorar" como el selector al
+  publicar.
+- **`POST /api/events` ahora exige `province_id`** — sin ella, o con una
+  que no exista, se rechaza. Es obligatoria para toda fiesta nueva,
+  igual que ya lo era `end_time`.
+- **El filtro en `GET /api/events?province_id=`** es opcional y no
+  excluyente con los demás filtros (`category`, `q`) — si no se manda
+  ninguna provincia, se ven fiestas de todas, exactamente como hasta
+  ahora. Si se manda una, solo se ven las de esa.
+- **`province_id` es nullable a nivel de base de datos** — así las
+  fiestas que ya existieran antes de esta función no se rompen ni
+  necesitan ningún valor por defecto inventado; simplemente no tienen
+  provincia y no aparecen si alguien filtra por una en concreto (pero sí
+  se siguen viendo con normalidad sin filtro).
+
 ## Borrar una discoteca (solo admin)
 
 `DELETE /api/venues/:id` — solo si no tiene ninguna fiesta **activa**
@@ -666,9 +690,9 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/auth/login`           |  —  | Inicia sesión. Body: `{ email, password }` |
 | POST   | `/api/auth/forgot-password` |  —  | Pide un código de recuperación por email. Body: `{ email }` |
 | POST   | `/api/auth/reset-password`  |  —  | Cambia la contraseña con el código. Body: `{ email, code, newPassword }` |
-| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon` |
+| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia |
 | GET    | `/api/events/:id`           |  —  | Detalle de una fiesta |
-| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`) |
+| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time` y `province_id`) |
 | POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional |
 | POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ buyer_ids: [...] }` — cada una recibe su propia entrada |
 | GET    | `/api/users/search?q=`      |  ✓  | Busca personas por nombre/nickname (sin email) — para que un RRPP encuentre a quién venderle. Rol rrpp o admin |
@@ -687,6 +711,8 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | GET    | `/api/tickets/:code/view`   |  —  | Página pública con el QR de la entrada — a esto lleva el enlace del email |
 | GET    | `/api/venues`               |  —  | Lista las discotecas/salas conocidas (para el selector de categoría) |
 | POST   | `/api/venues`               |  ✓  | Añade una discoteca nueva a la lista. Body: `{ name }` — requiere rol organizador o admin |
+| GET    | `/api/provinces`            |  —  | Lista pública de provincias |
+| POST   | `/api/provinces`            |  ✓  | Añade una provincia nueva. Body: `{ name }` — solo admin |
 | DELETE | `/api/venues/:id`           |  ✓  | Borra una discoteca — solo admin, y solo si no tiene ninguna fiesta activa |
 | GET    | `/api/venues/:id/validators` |  ✓  | Quién puede validar entradas de esta discoteca — organizador (solo la suya) o admin |
 | GET    | `/api/venues/:id/validators/search?q=` |  ✓  | Busca entre todas las cuentas con rol validador, por nombre/nickname/email |
@@ -754,6 +780,7 @@ backend/
     me.js             "mis entradas"
     tickets.js         validar por código (QR) + página pública de la entrada
     venues.js          listar y añadir discotecas/salas
+    provinces.js        listar (público) y crear (solo admin) provincias
     admin.js           buscar usuarios y cambiar su rol (solo admin)
     payments.js         formulario de pago, webhook de Redsys, estado del pedido
     residencias.js       crear residencias, unirse por código, catálogo de merchandising (con iniciar pago) y galería de fotos
