@@ -41,8 +41,20 @@ async function getResidenciaInfo(residenciaId) {
 
 async function getOrganizerVenueInfo(venueId) {
   if (!venueId) return null;
-  const { rows } = await pool.query("SELECT id, name FROM venues WHERE id = $1", [venueId]);
-  return rows[0] ? { id: rows[0].id, name: rows[0].name } : null;
+  const { rows } = await pool.query(
+    `SELECT venues.id, venues.name, venues.address, venues.province_id, provinces.name AS province_name
+     FROM venues
+     LEFT JOIN provinces ON provinces.id = venues.province_id
+     WHERE venues.id = $1`,
+    [venueId]
+  );
+  if (!rows[0]) return null;
+  return {
+    id: rows[0].id,
+    name: rows[0].name,
+    address: rows[0].address,
+    province: rows[0].province_id ? { id: rows[0].province_id, name: rows[0].province_name } : null,
+  };
 }
 
 // POST /api/auth/register

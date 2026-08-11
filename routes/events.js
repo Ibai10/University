@@ -407,7 +407,7 @@ eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
 // comprobación de verdad, por si alguien se salta la app).
 eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
   try {
-    const { title, description, location, event_date, event_time, end_time, price, capacity, image, residencia_id, province_id } =
+    const { title, description, event_date, event_time, end_time, price, capacity, image, residencia_id } =
       req.body || {};
     let { category } = req.body || {};
     const limitOnePerBuyer = req.body?.limit_one_per_buyer === true;
@@ -425,18 +425,11 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
       category = venueResult.rows[0].name;
     }
 
-    if (!title || !location || !event_date || !event_time) {
-      return res.status(400).json({ error: "title, location, event_date y event_time son obligatorios." });
+    if (!title || !event_date || !event_time) {
+      return res.status(400).json({ error: "title, event_date y event_time son obligatorios." });
     }
     if (!end_time || !/^\d{2}:\d{2}$/.test(end_time)) {
       return res.status(400).json({ error: "end_time (la hora de fin) es obligatoria, con formato HH:MM." });
-    }
-    if (!province_id) {
-      return res.status(400).json({ error: "province_id (la provincia) es obligatoria." });
-    }
-    const provinceResult = await pool.query("SELECT id, name FROM provinces WHERE id = $1", [province_id]);
-    if (!provinceResult.rows[0]) {
-      return res.status(400).json({ error: "Esa provincia no existe." });
     }
     if (end_time === event_time) {
       return res.status(400).json({ error: "La hora de fin no puede ser igual a la de inicio." });
@@ -445,6 +438,27 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
     if (!venueName) {
       return res.status(400).json({ error: "category (el nombre de la discoteca) es obligatorio." });
     }
+
+    // La provincia y la dirección ya NO se piden aquí — se copian de la
+    // propia discoteca (las asigna un admin al crearla, ver POST
+    // /api/venues). Si la discoteca todavía no las tiene puestas (puede
+    // pasar con una creada antes de esta función), no se puede publicar
+    // hasta que un admin las complete.
+    const venueDetails = await pool.query(
+      "SELECT id, address, province_id FROM venues WHERE LOWER(name) = LOWER($1)",
+      [venueName]
+    );
+    if (!venueDetails.rows[0]) {
+      return res.status(400).json({ error: "Esa discoteca no existe. Pide a un admin que la cree primero." });
+    }
+    if (!venueDetails.rows[0].address || !venueDetails.rows[0].province_id) {
+      return res.status(400).json({
+        error: `"${venueName}" todavía no tiene provincia y dirección asignadas. Pide a un admin que las complete antes de publicar.`,
+      });
+    }
+    const location = venueDetails.rows[0].address;
+    const provinceId = venueDetails.rows[0].province_id;
+    const provinceResult = await pool.query("SELECT id, name FROM provinces WHERE id = $1", [provinceId]);
 
     const basePriceCents = Math.round(Number(price) * 100);
     const cap = Number(capacity);

@@ -43,19 +43,6 @@ export async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
-    -- El nombre de cada discoteca/sala. Sustituye a la lista fija de
-    -- categorías (Graduaciones/Universitarias/Despedidas): cualquiera
-    -- puede añadir una nueva desde la app, no hay que tocar el código
-    -- para eso. "category" en events sigue siendo texto libre (no una
-    -- clave foránea) para no forzar una migración de datos ya existentes;
-    -- esta tabla es solo la lista de nombres que ofrece el selector.
-    CREATE TABLE IF NOT EXISTS venues (
-      id SERIAL PRIMARY KEY,
-      name TEXT NOT NULL,
-      created_by INTEGER REFERENCES users(id),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-
     -- El nombre de cada provincia — a diferencia de las discotecas, esta
     -- lista SOLO la puede ampliar un admin (ver POST /api/provinces); un
     -- organizador solo puede elegir entre las que ya existan, no crear
@@ -64,6 +51,28 @@ export async function initDb() {
     CREATE TABLE IF NOT EXISTS provinces (
       id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    -- El nombre de cada discoteca/sala. Sustituye a la lista fija de
+    -- categorías (Graduaciones/Universitarias/Despedidas): cualquiera
+    -- puede añadir una nueva desde la app, no hay que tocar el código
+    -- para eso. "category" en events sigue siendo texto libre (no una
+    -- clave foránea) para no forzar una migración de datos ya existentes;
+    -- esta tabla es solo la lista de nombres que ofrece el selector.
+    -- Provincia y dirección de cada discoteca — las asigna un admin al
+    -- crearla (ver POST /api/venues, ahora admin-only). Nullable a nivel
+    -- de base de datos solo para no romper discotecas que ya existieran
+    -- antes de esta función; en la práctica, toda discoteca NUEVA las
+    -- exige las dos. Al publicar una fiesta ya no se piden estos dos
+    -- datos — se copian de aquí, igual que ya se copiaba el nombre de la
+    -- discoteca en events.category.
+    CREATE TABLE IF NOT EXISTS venues (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      province_id INTEGER REFERENCES provinces(id),
+      address TEXT,
       created_by INTEGER REFERENCES users(id),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
@@ -315,6 +324,8 @@ export async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS residencia_id INTEGER REFERENCES residencias(id);
     ALTER TABLE events ADD COLUMN IF NOT EXISTS residencia_id INTEGER REFERENCES residencias(id);
     ALTER TABLE events ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
+    ALTER TABLE venues ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
+    ALTER TABLE venues ADD COLUMN IF NOT EXISTS address TEXT;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS limit_one_per_buyer BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS base_price_cents INTEGER;

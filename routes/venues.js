@@ -7,42 +7,73 @@ export const venuesRouter = Router();
 
 // GET /api/venues
 // Lista pública de discotecas/salas conocidas — es lo que rellena el
-// selector de "categoría" tanto al filtrar eventos como al publicar uno.
+// selector de "categoría" al filtrar eventos, y el de "discoteca" al
+// publicar uno (que ahora ya trae la provincia y la dirección puestas,
+// sin que el organizador tenga que volver a escribirlas).
 venuesRouter.get("/", async (req, res, next) => {
   try {
-    const { rows } = await pool.query("SELECT id, name FROM venues ORDER BY name ASC");
-    res.json(rows);
+    const { rows } = await pool.query(
+      `SELECT venues.id, venues.name, venues.address, venues.province_id, provinces.name AS province_name
+       FROM venues
+       LEFT JOIN provinces ON provinces.id = venues.province_id
+       ORDER BY venues.name ASC`
+    );
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        address: r.address,
+        province: r.province_id ? { id: r.province_id, name: r.province_name } : null,
+      }))
+    );
   } catch (err) {
     next(err);
   }
 });
 
 // POST /api/venues
-// Añade una discoteca nueva a la lista. Solo organizador o admin — igual
-// que publicar una fiesta, no tiene sentido dejarlo abierto a compradores.
-venuesRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+// Añade una discoteca nueva — solo admin (antes también podía un
+// organizador, pero ahora exige provincia y dirección, que son datos que
+// tiene que fijar el admin, no cada organizador a su gusto). Body:
+// { name, province_id, address }.
+venuesRouter.post("/", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const name = String(req.body?.name || "").trim();
+    const address = String(req.body?.address || "").trim();
+    const provinceId = Number(req.body?.province_id);
+
     if (!name) {
       return res.status(400).json({ error: "El nombre de la discoteca es obligatorio." });
     }
     if (name.length > 60) {
       return res.status(400).json({ error: "El nombre es demasiado largo (máximo 60 caracteres)." });
     }
+    if (!address) {
+      return res.status(400).json({ error: "La dirección es obligatoria." });
+    }
+    if (!provinceId) {
+      return res.status(400).json({ error: "province_id (la provincia) es obligatoria." });
+    }
+    const provinceCheck = await pool.query("SELECT id, name FROM provinces WHERE id = $1", [provinceId]);
+    if (!provinceCheck.rows[0]) {
+      return res.status(400).json({ error: "Esa provincia no existe." });
+    }
 
     const existing = await pool.query("SELECT id, name FROM venues WHERE LOWER(name) = LOWER($1)", [name]);
     if (existing.rows[0]) {
-      // Ya existe (puede que con otra mayúscula/minúscula) — devolvemos la
-      // que ya había en vez de dar error, para que el selector la use tal
-      // cual sin que el usuario tenga que reintentar con otro nombre.
-      return res.status(200).json(existing.rows[0]);
+      return res.status(409).json({ error: "Ya existe una discoteca con ese nombre." });
     }
 
     const { rows } = await pool.query(
-      "INSERT INTO venues (name, created_by) VALUES ($1, $2) RETURNING id, name",
-      [name, req.user.id]
+      "INSERT INTO venues (name, province_id, address, created_by) VALUES ($1, $2, $3, $4) RETURNING id, name, address, province_id",
+      [name, provinceId, address, req.user.id]
     );
-    res.status(201).json(rows[0]);
+    res.status(201).json({
+      id: rows[0].id,
+      name: rows[0].name,
+      address: rows[0].address,
+      province: { id: provinceCheck.rows[0].id, name: provinceCheck.rows[0].name },
+    });
   } catch (err) {
     next(err);
   }

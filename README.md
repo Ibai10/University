@@ -138,29 +138,54 @@ datos, no el token — si un admin te asciende a `organizador`, puedes
 publicar fiestas al momento, sin tener que cerrar sesión y volver a
 entrar.
 
-## Provincias: filtrar Explorar, obligatorias al publicar
+## Provincias: filtrar Explorar, obligatorias en cada discoteca
 
 Mismo patrón que las discotecas (una lista abierta, con nombre único),
 pero con una diferencia clave a propósito: **solo un admin puede crear
 provincias** (`POST /api/provinces`) — un organizador no puede añadir
-una nueva al vuelo desde el formulario de publicar, solo elegir entre
-las que ya existan.
+una nueva al vuelo, ni al crear una discoteca ni al publicar.
 
 - **`GET /api/provinces`** es pública — no hace falta ni haber iniciado
   sesión, rellena tanto el filtro de "Explorar" como el selector al
-  publicar.
-- **`POST /api/events` ahora exige `province_id`** — sin ella, o con una
-  que no exista, se rechaza. Es obligatoria para toda fiesta nueva,
-  igual que ya lo era `end_time`.
+  crear una discoteca.
+- **La provincia de una fiesta ya no se elige al publicarla** — se
+  copia automáticamente de la discoteca donde se publica (ver la
+  siguiente sección). `POST /api/events` ya no acepta `province_id`
+  como parámetro propio.
 - **El filtro en `GET /api/events?province_id=`** es opcional y no
   excluyente con los demás filtros (`category`, `q`) — si no se manda
   ninguna provincia, se ven fiestas de todas, exactamente como hasta
   ahora. Si se manda una, solo se ven las de esa.
-- **`province_id` es nullable a nivel de base de datos** — así las
-  fiestas que ya existieran antes de esta función no se rompen ni
-  necesitan ningún valor por defecto inventado; simplemente no tienen
-  provincia y no aparecen si alguien filtra por una en concreto (pero sí
-  se siguen viendo con normalidad sin filtro).
+- **`events.province_id` es nullable a nivel de base de datos** — así
+  las fiestas que ya existieran antes de esta función no se rompen ni
+  necesitan ningún valor por defecto inventado.
+
+## Provincia y dirección de cada discoteca (solo admin las asigna)
+
+La provincia y la dirección de una fiesta ya no se piden al publicarla
+— pertenecen a la propia **discoteca**, y las fija un admin una sola vez
+al crearla (o al completarlas después, si la discoteca es antigua).
+
+- **`POST /api/venues` pasó a ser exclusivo de un admin** (antes también
+  podía un organizador) — ahora exige `{ name, province_id, address }`,
+  los tres obligatorios. Un organizador que lo intente recibe 403.
+- **Al publicar una fiesta**, ya no hace falta mandar ni `location` ni
+  `province_id` — se leen directamente de la discoteca (`venues.address`
+  y `venues.province_id`) según el nombre de discoteca (`category`) que
+  tenga la fiesta. `POST /api/events` ya no acepta esos dos campos como
+  parámetros propios.
+- **Si una discoteca todavía no tiene provincia o dirección asignadas**
+  (por ejemplo, una creada antes de esta función), publicar en ella se
+  rechaza con un mensaje claro pidiendo que un admin las complete
+  primero — no se deja publicar con datos a medias ni con un valor
+  inventado.
+- **`venues.province_id` y `venues.address` son nullable** a nivel de
+  base de datos, solo para no romper discotecas ya existentes — para
+  toda discoteca NUEVA, los dos son obligatorios en la práctica.
+- **`GET /api/venues`** ahora devuelve, para cada discoteca, su
+  `address` y su `province: {id, name}` (o `null` si todavía no la
+  tiene) — así el selector de discoteca al publicar puede mostrar de un
+  vistazo dónde está cada una, sin tener que abrir nada más.
 
 ## Borrar una discoteca (solo admin)
 
@@ -715,7 +740,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/auth/reset-password`  |  —  | Cambia la contraseña con el código. Body: `{ email, code, newPassword }` |
 | GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded` |
 | GET    | `/api/events/:id`           |  —  | Detalle de una fiesta |
-| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time` y `province_id`) |
+| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`). `location` y `province_id` ya NO se piden — se copian de la discoteca elegida |
 | POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ buyer_ids: [...] }` — cada una recibe su propia entrada. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | GET    | `/api/users/search?q=`      |  ✓  | Busca personas por nombre/nickname (sin email) — para que un RRPP encuentre a quién venderle. Rol rrpp o admin |
@@ -733,7 +758,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/tickets/:code/checkin`|  ✓  | Valida una entrada por su código (el que lleva el QR) y la marca como usada. Solo funciona si la fiesta es tuya y todavía no ha terminado. |
 | GET    | `/api/tickets/:code/view`   |  —  | Página pública con el QR de la entrada — a esto lleva el enlace del email |
 | GET    | `/api/venues`               |  —  | Lista las discotecas/salas conocidas (para el selector de categoría) |
-| POST   | `/api/venues`               |  ✓  | Añade una discoteca nueva a la lista. Body: `{ name }` — requiere rol organizador o admin |
+| POST   | `/api/venues`               |  ✓  | Añade una discoteca nueva. Body: `{ name, province_id, address }` — los tres obligatorios, solo admin |
 | GET    | `/api/provinces`            |  —  | Lista pública de provincias |
 | POST   | `/api/provinces`            |  ✓  | Añade una provincia nueva. Body: `{ name }` — solo admin |
 | DELETE | `/api/venues/:id`           |  ✓  | Borra una discoteca — solo admin, y solo si no tiene ninguna fiesta activa |
