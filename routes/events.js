@@ -5,6 +5,7 @@ import { requireAuth, requireRole, optionalAuth } from "../middleware/requireAut
 import { sendTicketEmail } from "../email.js";
 import { formatDateLabel } from "../dateFormat.js";
 import { generateOrderCode } from "../redsys.js";
+import { hasEventEnded } from "../eventTiming.js";
 import {
   getPointsBalance,
   discountForPoints,
@@ -62,6 +63,11 @@ async function withAvailability(event) {
     available: Math.max(0, event.capacity - sold),
     residencia,
     province,
+    // Calculado aquí (con la misma lógica de zona horaria que ya usa el
+    // bloqueo de validación) para que la app no tenga que reimplementar
+    // el salto de madrugada + Europe/Madrid por su cuenta — solo lee
+    // este booleano.
+    hasEnded: hasEventEnded(event),
   };
 }
 
@@ -510,6 +516,9 @@ eventsRouter.post("/:id/purchase", requireAuth, requireRole("comprador", "organi
     );
     const event = eventRows[0];
     if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (hasEventEnded(event)) {
+      return res.status(409).json({ error: "Este evento ya ha terminado — ya no se pueden comprar entradas.", eventEnded: true });
+    }
 
     const quantity = Number(req.body?.quantity);
     if (!Number.isInteger(quantity) || quantity <= 0) {
@@ -597,6 +606,9 @@ eventsRouter.post("/:id/cash-sale", requireAuth, requireRole("rrpp", "admin"), a
     );
     const event = eventRows[0];
     if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (hasEventEnded(event)) {
+      return res.status(409).json({ error: "Este evento ya ha terminado — ya no se pueden vender entradas.", eventEnded: true });
+    }
 
     if (req.user.role === "rrpp") {
       const assignment = await pool.query(
@@ -698,6 +710,9 @@ eventsRouter.post(
       );
       const event = eventRows[0];
       if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+      if (hasEventEnded(event)) {
+        return res.status(409).json({ error: "Este evento ya ha terminado — ya no se pueden comprar entradas.", eventEnded: true });
+      }
 
       const quantity = Number(req.body?.quantity);
       if (!Number.isInteger(quantity) || quantity <= 0) {

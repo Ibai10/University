@@ -602,6 +602,29 @@ compra.
   creada antes de esta función se ve afectada, su precio final se queda
   exactamente igual que estaba.
 
+## No se puede comprar tras la hora de fin
+
+Una fiesta se puede comprar hasta su hora de fin (`end_time`) — a partir
+de ahí, ya no, en ninguno de los tres caminos por los que se puede crear
+una entrada: la compra instantánea de pruebas, el pago real con Redsys,
+y la venta en efectivo de un RRPP. Los tres devuelven 409 con
+`{ error: "...", eventEnded: true }` si se intenta.
+
+- Usa la misma función (`hasEventEnded`, en `eventTiming.js`) que ya
+  bloqueaba la validación de entradas en la puerta — misma lógica de
+  zona horaria (Europe/Madrid) y de salto de madrugada, sin duplicar
+  nada.
+- **La fiesta no desaparece del listado** al terminar — `GET
+  /api/events` la sigue devolviendo igual, solo que con `hasEnded: true`
+  en el objeto. Es la app la que decide qué mostrar con ese dato (ver su
+  README) — el backend no oculta nada por su cuenta.
+- Con Redsys hay una salvedad a propósito: el bloqueo se comprueba **al
+  iniciar el pago**, no al confirmarlo. Si alguien empieza a pagar justo
+  antes de que termine la fiesta y el banco tarda unos segundos en
+  confirmar, la entrada se crea igual — rechazar en ese punto dejaría a
+  esa persona con el cargo hecho y sin entrada, que es peor que dejarla
+  pasar por una diferencia de segundos.
+
 ## Límite de 1 entrada por persona
 
 Al publicar una fiesta, el organizador (o admin) puede marcarla con
@@ -690,13 +713,13 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/auth/login`           |  —  | Inicia sesión. Body: `{ email, password }` |
 | POST   | `/api/auth/forgot-password` |  —  | Pide un código de recuperación por email. Body: `{ email }` |
 | POST   | `/api/auth/reset-password`  |  —  | Cambia la contraseña con el código. Body: `{ email, code, newPassword }` |
-| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia |
+| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded` |
 | GET    | `/api/events/:id`           |  —  | Detalle de una fiesta |
 | POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time` y `province_id`) |
-| POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional |
-| POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ buyer_ids: [...] }` — cada una recibe su propia entrada |
+| POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
+| POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ buyer_ids: [...] }` — cada una recibe su propia entrada. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | GET    | `/api/users/search?q=`      |  ✓  | Busca personas por nombre/nickname (sin email) — para que un RRPP encuentre a quién venderle. Rol rrpp o admin |
-| POST   | `/api/events/:id/pay`       |  ✓  | Inicia un pago con Redsys. Body: `{ quantity, points_to_redeem, rrpp_code }` → `{ orderCode, paid, paymentUrl? , tickets? }`. Si los puntos cubren el total, `paid:true` y llegan las entradas ya creadas, sin pasar por el banco |
+| POST   | `/api/events/:id/pay`       |  ✓  | Inicia un pago con Redsys. Body: `{ quantity, points_to_redeem, rrpp_code }` → `{ orderCode, paid, paymentUrl? , tickets? }`. Si los puntos cubren el total, `paid:true` y llegan las entradas ya creadas, sin pasar por el banco. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | GET    | `/api/me/points`            |  ✓  | Saldo de puntos de fidelidad y las tarifas vigentes |
 | POST   | `/api/payments/notify`      |  —  | Webhook de Redsys (servidor a servidor) — no lo llama nadie a mano |
 | GET    | `/api/payments/:orderCode/status` |  ✓  | Estado de un pedido de pago: `pending` / `paid` / `failed` |
