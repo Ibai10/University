@@ -48,7 +48,17 @@ export async function ticketStatsFor(eventId) {
   };
 }
 
-async function withAvailability(event) {
+// Devuelve el conjunto de IDs de fiestas donde este usuario es RRPP —
+// null si no es RRPP (así withAvailability sabe que no aplica, en vez de
+// simplemente devolver un conjunto vacío que sería indistinguible de "es
+// RRPP pero no tiene ninguna asignada").
+async function getAssignedRrppEventIds(user) {
+  if (!user || user.role !== "rrpp") return null;
+  const { rows } = await pool.query("SELECT event_id FROM event_rrpp WHERE rrpp_id = $1", [user.id]);
+  return new Set(rows.map((r) => r.event_id));
+}
+
+async function withAvailability(event, assignedRrppEventIds = null) {
   const { sold, validated, soldViaRrpp, soldViaRrppCash, soldViaRrppReferral } = await ticketStatsFor(event.id);
   const { residencia_name, province_name, ...rest } = event;
   const residencia = event.residencia_id ? { id: event.residencia_id, name: residencia_name } : null;
@@ -63,6 +73,12 @@ async function withAvailability(event) {
     available: Math.max(0, event.capacity - sold),
     residencia,
     province,
+    // Si quien pregunta es un RRPP, dice si ESTA fiesta en concreto es
+    // una de las suyas — la app lo usa para decidir si mostrar el botón
+    // de "Compra en efectivo" (antes se mostraba solo mirando el rol,
+    // sin comprobar la asignación real, lo cual dejaba ver el botón en
+    // fiestas donde luego el backend rechazaba la venta igualmente).
+    isAssignedRrpp: assignedRrppEventIds ? assignedRrppEventIds.has(event.id) : false,
     // Calculado aquí (con la misma lógica de zona horaria que ya usa el
     // bloqueo de validación) para que la app no tenga que reimplementar
     // el salto de madrugada + Europe/Madrid por su cuenta — solo lee
@@ -283,7 +299,8 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
     sql += " ORDER BY events.event_date ASC, events.event_time ASC";
 
     const { rows } = await pool.query(sql, params);
-    const withStats = await Promise.all(rows.map(withAvailability));
+    const assignedRrppEventIds = await getAssignedRrppEventIds(req.user);
+    const withStats = await Promise.all(rows.map((row) => withAvailability(row, assignedRrppEventIds)));
     res.json(withStats);
   } catch (err) {
     next(err);
@@ -391,7 +408,7 @@ eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
       return res.status(404).json({ error: "Evento no encontrado." });
     }
 
-    res.json(await withAvailability(event));
+    res.json(await withAvailability(event, await getAssignedRrppEventIds(req.user)));
   } catch (err) {
     next(err);
   }

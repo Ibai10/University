@@ -448,6 +448,14 @@ por una.
   datos sin usarla ningún código** — no se ha borrado, solo para no
   arriesgar un `DROP TABLE`, pero ninguna ruta la consulta ya. Si alguna
   vez se quiere limpiar del todo, es seguro hacerlo.
+- **`GET /api/events` y `GET /api/events/:id` exponen `isAssignedRrpp`**
+  para quien pregunta, si es RRPP — la app lo usa para decidir si mostrar
+  el botón de "Compra en efectivo" en el detalle de una fiesta. Antes
+  ese botón se mostraba solo mirando el rol (cualquier RRPP lo veía en
+  cualquier fiesta), y el backend rechazaba la venta igualmente al
+  intentarla — correcto por dentro, pero engañoso de cara al usuario, que
+  veía un botón que luego no funcionaba. Ahora el botón solo aparece
+  donde de verdad se puede vender.
 
 ### Atribuir una compra normal a un RRPP, por nickname
 
@@ -775,7 +783,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/auth/login`           |  —  | Inicia sesión. Body: `{ email, password }` |
 | POST   | `/api/auth/forgot-password` |  —  | Pide un código de recuperación por email. Body: `{ email }` |
 | POST   | `/api/auth/reset-password`  |  —  | Cambia la contraseña con el código. Body: `{ email, code, newPassword }` |
-| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded` |
+| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded` y, si quien pregunta es RRPP, `isAssignedRrpp` |
 | GET    | `/api/events/:id`           |  —  | Detalle de una fiesta |
 | POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`). `location` y `province_id` ya NO se piden — se copian de la discoteca elegida. Si no se manda `image`, se usa la foto por defecto de la discoteca (si tiene una) |
 | POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
