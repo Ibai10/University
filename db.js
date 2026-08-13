@@ -73,6 +73,11 @@ export async function initDb() {
       name TEXT NOT NULL,
       province_id INTEGER REFERENCES provinces(id),
       address TEXT,
+      -- Foto por defecto de la discoteca (la sube un admin al crearla o
+      -- editarla). Si un organizador publica una fiesta SIN elegir su
+      -- propia foto, se usa esta — pero puede sobrescribirla con una
+      -- distinta para esa fiesta en concreto en cualquier momento.
+      default_image_base64 TEXT,
       created_by INTEGER REFERENCES users(id),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
@@ -164,6 +169,21 @@ export async function initDb() {
       -- por sí da exactamente 1 entrada a cada persona seleccionada.
       limit_one_per_buyer BOOLEAN NOT NULL DEFAULT false,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    -- REEMPLAZA a venue_rrpp (que se deja intacta arriba, sin tocarla ni
+    -- borrarla, solo para no arriesgar un DROP TABLE — pero ya no la usa
+    -- ninguna ruta). Ahora un RRPP se asigna a una FIESTA en concreto, no
+    -- a una discoteca entera — así no puede vender entradas de todas las
+    -- fiestas de un sitio, solo de las que un organizador (o admin) le
+    -- haya asignado explícitamente, una por una.
+    CREATE TABLE IF NOT EXISTS event_rrpp (
+      id SERIAL PRIMARY KEY,
+      event_id INTEGER NOT NULL REFERENCES events(id),
+      rrpp_id INTEGER NOT NULL REFERENCES users(id),
+      assigned_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(event_id, rrpp_id)
     );
 
     -- Cada fila es UNA entrada individual (quantity siempre 1 en compras
@@ -326,6 +346,7 @@ export async function initDb() {
     ALTER TABLE events ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
     ALTER TABLE venues ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
     ALTER TABLE venues ADD COLUMN IF NOT EXISTS address TEXT;
+    ALTER TABLE venues ADD COLUMN IF NOT EXISTS default_image_base64 TEXT;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS limit_one_per_buyer BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE events ADD COLUMN IF NOT EXISTS base_price_cents INTEGER;
@@ -370,5 +391,7 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_venue_validators_validator ON venue_validators(validator_id);
     CREATE INDEX IF NOT EXISTS idx_venue_rrpp_venue ON venue_rrpp(venue_id);
     CREATE INDEX IF NOT EXISTS idx_venue_rrpp_rrpp ON venue_rrpp(rrpp_id);
+    CREATE INDEX IF NOT EXISTS idx_event_rrpp_event ON event_rrpp(event_id);
+    CREATE INDEX IF NOT EXISTS idx_event_rrpp_rrpp ON event_rrpp(rrpp_id);
   `);
 }

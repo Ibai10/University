@@ -80,11 +80,13 @@ export function genCode() {
 
 // Busca a un RRPP por nickname para atribuirle una venta normal (con
 // tarjeta, no en efectivo) — el comprador escribe el nickname al pagar.
-// Solo cuenta si esa cuenta es rrpp DE VERDAD y está asignada a la
-// discoteca de esa fiesta (venue_rrpp) — mismo criterio que ya usa la
-// venta en efectivo, para que no se le pueda atribuir una venta a
-// cualquiera solo por saber su nickname.
-export async function resolveRrppForVenue(rrppNickname, venueName) {
+// Solo cuenta si esa cuenta es rrpp DE VERDAD y está asignada a ESTA
+// FIESTA en concreto (event_rrpp) — un RRPP ya no vende de una discoteca
+// entera, solo de las fiestas donde un organizador (o admin) lo haya
+// asignado explícitamente. Mismo criterio que ya usa la venta en
+// efectivo, para que no se le pueda atribuir una venta a cualquiera solo
+// por saber su nickname.
+export async function resolveRrppForEvent(rrppNickname, eventId) {
   const trimmed = String(rrppNickname || "").trim();
   if (!trimmed) return { rrppId: null, error: null };
 
@@ -94,15 +96,12 @@ export async function resolveRrppForVenue(rrppNickname, venueName) {
     return { rrppId: null, error: "Ese nickname no corresponde a ninguna cuenta RRPP." };
   }
 
-  const assignment = await pool.query(
-    `SELECT 1
-     FROM venue_rrpp
-     JOIN venues ON venues.id = venue_rrpp.venue_id
-     WHERE venue_rrpp.rrpp_id = $1 AND venues.name = $2`,
-    [user.id, venueName]
-  );
+  const assignment = await pool.query("SELECT 1 FROM event_rrpp WHERE event_id = $1 AND rrpp_id = $2", [
+    eventId,
+    user.id,
+  ]);
   if (assignment.rows.length === 0) {
-    return { rrppId: null, error: "Ese RRPP no vende entradas de esta discoteca." };
+    return { rrppId: null, error: "Ese RRPP no vende entradas de esta fiesta." };
   }
 
   return { rrppId: user.id, error: null };
@@ -445,7 +444,7 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
     // pasar con una creada antes de esta función), no se puede publicar
     // hasta que un admin las complete.
     const venueDetails = await pool.query(
-      "SELECT id, address, province_id FROM venues WHERE LOWER(name) = LOWER($1)",
+      "SELECT id, address, province_id, default_image_base64 FROM venues WHERE LOWER(name) = LOWER($1)",
       [venueName]
     );
     if (!venueDetails.rows[0]) {
@@ -471,6 +470,10 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
     if (image && (typeof image !== "string" || image.length > MAX_IMAGE_LENGTH)) {
       return res.status(400).json({ error: "La imagen es demasiado grande o no es válida." });
     }
+    // Si el organizador no ha elegido su propia foto para esta fiesta, se
+    // usa la foto por defecto de la discoteca (si tiene una puesta) —
+    // pero siempre puede sobrescribirla mandando la suya en "image".
+    const finalImage = image || venueDetails.rows[0].default_image_base64 || null;
 
     // El precio que pone el organizador es el BASE — la comisión (0% a
     // 20%) se suma encima para dar el precio final, que es el que de
@@ -501,7 +504,7 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
       `INSERT INTO events (organizer_id, title, category, description, location, event_date, event_time, end_time, price_cents, base_price_cents, commission_percent, capacity, image_base64, residencia_id, limit_one_per_buyer, province_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING *`,
-      [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, image || null, residenciaId, limitOnePerBuyer, provinceResult.rows[0].id]
+      [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, finalImage, residenciaId, limitOnePerBuyer, provinceResult.rows[0].id]
     );
 
     res.status(201).json(
@@ -554,7 +557,7 @@ eventsRouter.post("/:id/purchase", requireAuth, requireRole("comprador", "organi
     // y que el RRPP se quede sin su venta sin que nadie se entere.
     let soldByRrppId = null;
     if (req.body?.rrpp_code) {
-      const resolved = await resolveRrppForVenue(req.body.rrpp_code, event.category);
+      const resolved = await resolveRrppForEvent(req.body.rrpp_code, event.id);
       if (resolved.error) {
         return res.status(400).json({ error: resolved.error });
       }
@@ -625,15 +628,12 @@ eventsRouter.post("/:id/cash-sale", requireAuth, requireRole("rrpp", "admin"), a
     }
 
     if (req.user.role === "rrpp") {
-      const assignment = await pool.query(
-        `SELECT 1
-         FROM venue_rrpp
-         JOIN venues ON venues.id = venue_rrpp.venue_id
-         WHERE venue_rrpp.rrpp_id = $1 AND venues.name = $2`,
-        [req.user.id, event.category]
-      );
+      const assignment = await pool.query("SELECT 1 FROM event_rrpp WHERE event_id = $1 AND rrpp_id = $2", [
+        event.id,
+        req.user.id,
+      ]);
       if (assignment.rows.length === 0) {
-        return res.status(403).json({ error: "No puedes vender entradas en efectivo de esta discoteca." });
+        return res.status(403).json({ error: "No puedes vender entradas en efectivo de esta fiesta." });
       }
     }
 
@@ -747,7 +747,7 @@ eventsRouter.post(
       // al momento si se equivocó, no después de haber pagado.
       let soldByRrppId = null;
       if (req.body?.rrpp_code) {
-        const resolved = await resolveRrppForVenue(req.body.rrpp_code, event.category);
+        const resolved = await resolveRrppForEvent(req.body.rrpp_code, event.id);
         if (resolved.error) {
           return res.status(400).json({ error: resolved.error });
         }
@@ -822,6 +822,127 @@ async function canManageEvent(req, event) {
   const venueName = venueResult.rows[0]?.name;
   return !!venueName && venueName === event.category;
 }
+
+// GET /api/events/:id/rrpp
+// Quién puede vender entradas (en efectivo, o por nickname) de ESTA
+// fiesta en concreto ahora mismo — ya no es por discoteca, un RRPP solo
+// vende de las fiestas donde se le haya asignado explícitamente aquí.
+eventsRouter.get("/:id/rrpp", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT users.id, users.name, users.nickname, users.email
+       FROM event_rrpp
+       JOIN users ON users.id = event_rrpp.rrpp_id
+       WHERE event_rrpp.event_id = $1
+       ORDER BY users.name ASC`,
+      [event.id]
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/events/:id/rrpp/search?q=nombre
+// Busca gente para añadir como RRPP de esta fiesta. Igual que antes con
+// discotecas: pueden salir compradores normales (añadirlos los convierte
+// en RRPP al momento) o cuentas que ya son RRPP. No salen cuentas con
+// otro rol (organizador/validador/admin).
+eventsRouter.get("/:id/rrpp/search", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    const q = String(req.query.q || "").trim();
+    let sql = "SELECT id, name, nickname, email, role FROM users WHERE role IN ('comprador', 'rrpp')";
+    const params = [];
+    if (q) {
+      params.push(`%${q}%`);
+      sql += ` AND (name ILIKE $1 OR nickname ILIKE $1 OR email ILIKE $1)`;
+    }
+    sql += " ORDER BY name ASC LIMIT 30";
+
+    const { rows } = await pool.query(sql, params);
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/events/:id/rrpp
+// Añade a alguien como RRPP de ESTA fiesta. Body: { user_id }. Si la
+// persona todavía es un comprador normal, se convierte en RRPP al
+// momento como parte de esta misma acción — un organizador puede dar
+// este rol en concreto (y solo este), aunque no pueda tocar ningún otro.
+eventsRouter.post("/:id/rrpp", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    const userId = Number(req.body?.user_id);
+    if (!userId) {
+      return res.status(400).json({ error: "user_id es obligatorio." });
+    }
+
+    const userCheck = await pool.query("SELECT id, role FROM users WHERE id = $1", [userId]);
+    if (!userCheck.rows[0]) return res.status(404).json({ error: "Ese usuario no existe." });
+    const currentRole = userCheck.rows[0].role;
+    if (currentRole !== "comprador" && currentRole !== "rrpp") {
+      return res.status(400).json({
+        error: "Esa cuenta ya tiene otro rol (organizador, validador o admin) y no se puede convertir en RRPP desde aquí.",
+      });
+    }
+
+    if (currentRole === "comprador") {
+      await pool.query("UPDATE users SET role = 'rrpp' WHERE id = $1", [userId]);
+    }
+
+    await pool.query(
+      "INSERT INTO event_rrpp (event_id, rrpp_id, assigned_by) VALUES ($1, $2, $3) ON CONFLICT (event_id, rrpp_id) DO NOTHING",
+      [event.id, userId, req.user.id]
+    );
+
+    const { rows } = await pool.query("SELECT id, name, nickname, email, role FROM users WHERE id = $1", [userId]);
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/events/:id/rrpp/:rrppId
+// Quita a alguien de la lista de RRPP de esta fiesta. No le retira el
+// rol (podría estar asignado a otra fiesta, o querer conservarlo) — solo
+// deja de poder vender entradas de esta en concreto.
+eventsRouter.delete("/:id/rrpp/:rrppId", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    await pool.query("DELETE FROM event_rrpp WHERE event_id = $1 AND rrpp_id = $2", [event.id, req.params.rrppId]);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // PATCH /api/events/:id/cancel
 // Cancela una fiesta (no la borra): deja de ser comprable y de aparecer en

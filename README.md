@@ -187,6 +187,31 @@ al crearla (o al completarlas después, si la discoteca es antigua).
   tiene) — así el selector de discoteca al publicar puede mostrar de un
   vistazo dónde está cada una, sin tener que abrir nada más.
 
+## Foto por defecto de cada discoteca
+
+Para evitar que un organizador tenga que elegir siempre una foto al
+publicar, cada discoteca puede tener una **foto por defecto**
+(`venues.default_image_base64`) que sube un admin — al publicar, si el
+organizador no elige la suya propia, se usa esa. Si sí elige una, la
+suya tiene prioridad y no se toca la de la discoteca.
+
+- **Se pone al crear la discoteca** (`POST /api/venues`, campo opcional
+  `default_image`) o **después, en cualquier momento**
+  (`PATCH /api/venues/:id/default-image`, body `{ default_image }` —
+  `null` la quita). Las dos rutas son solo para admin.
+- **La resolución en `POST /api/events`** es simple: `image` (la que
+  manda el organizador, si manda alguna) `||` `venues.default_image_base64`
+  (la de la discoteca, si tiene) `||` `null` (sin foto, como hasta
+  ahora). Se calcula una sola vez, al publicar — cambiar después la foto
+  por defecto de la discoteca NO afecta a fiestas ya publicadas, solo a
+  las que se publiquen a partir de ese momento.
+- Misma validación de tamaño que cualquier otra imagen de la app (4MB
+  como máximo, con el mismo `MAX_IMAGE_LENGTH`).
+- `default_image_base64` es nullable — una discoteca sin foto por
+  defecto (todas las creadas antes de esta función, o una nueva creada
+  sin elegir ninguna) simplemente no aporta nada, y el organizador sigue
+  teniendo que elegir su propia foto si quiere una.
+
 ## Borrar una discoteca (solo admin)
 
 `DELETE /api/venues/:id` — solo si no tiene ninguna fiesta **activa**
@@ -197,10 +222,12 @@ pasó no cuenta, esas no bloquean el borrado). Si tiene alguna, responde
 que termine(n)."*
 
 Al borrarla:
-- **A los validadores y RRPP que estuvieran asignados no se les toca el
+- **A los validadores que estuvieran asignados no se les toca el
   rol** — solo se borra la asignación a ESA discoteca en concreto
-  (`venue_validators`/`venue_rrpp`), para que sigan pudiendo usarse si en
-  el futuro se les asigna a otra.
+  (`venue_validators`), para que sigan pudiendo usarse si en el futuro
+  se les asigna a otra. El RRPP ya no se asigna por discoteca (ver "Un
+  RRPP solo vende de las fiestas donde lo hayan añadido" más abajo), así
+  que borrar una discoteca no le afecta en nada a ningún RRPP.
 - **Al organizador que la tuviera asignada** se le deja sin discoteca
   asignada (`organizer_venue_id = NULL`) — como si un admin se la
   quitara desde el panel — pero sigue siendo organizador.
@@ -387,30 +414,40 @@ plataforma — el dinero lo cobra el RRPP en persona.
 - Un admin puede hacer lo mismo que un RRPP (buscar y vender en
   efectivo), para cualquier fiesta, sin ninguna restricción de discoteca.
 
-### Un RRPP solo vende en la discoteca donde lo hayan añadido
+### Un RRPP solo vende de las fiestas donde lo hayan añadido
 
-Igual que un validador, un RRPP no puede vender en efectivo de cualquier
-fiesta — solo de las discotecas donde un organizador (el de esa
-discoteca) o un admin lo haya añadido explícitamente a `venue_rrpp`.
+A diferencia de un validador (que sigue siendo por discoteca), un RRPP
+ya **no** se asigna a una discoteca entera — se asigna a una **fiesta en
+concreto**, en `event_rrpp`. Así, un RRPP no puede vender entradas de
+todas las fiestas de un sitio, solo de las que un organizador (el que
+gestiona esa fiesta) o un admin le hayan asignado explícitamente, una
+por una.
 
 - **Quién puede asignar el rol RRPP**: un organizador (o admin) puede
   darle este rol a alguien — pero **solo este rol en concreto**, nunca
   otro. Está resuelto de forma unificada: al buscar gente para añadir a
-  la lista de RRPP de su discoteca
-  (`GET /api/venues/:id/rrpp/search?q=`), si la persona encontrada
+  la lista de RRPP de una fiesta
+  (`GET /api/events/:id/rrpp/search?q=`), si la persona encontrada
   todavía es un `comprador` normal, añadirla
-  (`POST /api/venues/:id/rrpp`) la convierte en `rrpp` **y** la asigna a
-  esa discoteca en la misma acción. Si la cuenta ya tiene otro rol
+  (`POST /api/events/:id/rrpp`) la convierte en `rrpp` **y** la asigna a
+  esa fiesta en la misma acción. Si la cuenta ya tiene otro rol
   (organizador, validador o admin), se rechaza — un organizador no puede
   tocar esos roles, ni siquiera de forma indirecta.
-- **Un organizador solo gestiona la lista de RRPP de su propia
-  discoteca** — no puede tocar la de otra (403). Un admin puede gestionar
-  la de cualquiera.
-- **Quitar a alguien de la lista no le retira el rol RRPP** — podría estar
-  asignado a otra discoteca, o el organizador solo estar reorganizando su
-  equipo. Retirar el rol del todo sería una acción aparte (ya disponible
-  para un admin desde el panel general de usuarios).
-- Un mismo RRPP puede estar asignado a varias discotecas a la vez.
+- **Un organizador solo gestiona el RRPP de las fiestas que puede
+  gestionar** (`canManageEvent` — las de su propia discoteca asignada) —
+  no puede tocar las de otro organizador (403). Un admin puede gestionar
+  las de cualquiera.
+- **Quitar a alguien de la lista de una fiesta no le retira el rol
+  RRPP** — podría estar asignado a otra fiesta, o el organizador solo
+  estar reorganizando su equipo para esta en concreto. Retirar el rol
+  del todo sería una acción aparte (ya disponible para un admin desde el
+  panel general de usuarios).
+- Un mismo RRPP puede estar asignado a varias fiestas a la vez, sean de
+  la misma discoteca o de discotecas distintas.
+- **`venue_rrpp` (la tabla vieja, por discoteca) se queda en la base de
+  datos sin usarla ningún código** — no se ha borrado, solo para no
+  arriesgar un `DROP TABLE`, pero ninguna ruta la consulta ya. Si alguna
+  vez se quiere limpiar del todo, es seguro hacerlo.
 
 ### Atribuir una compra normal a un RRPP, por nickname
 
@@ -422,10 +459,10 @@ el nickname del RRPP al pagar.
 - **`POST /api/events/:id/purchase`** y **`POST /api/events/:id/pay`**
   aceptan un `rrpp_code` opcional (el nickname). Si se manda, se valida
   al momento con el mismo criterio que la venta en efectivo — tiene que
-  existir, ser una cuenta `rrpp` de verdad, y estar asignada a la
-  discoteca de esa fiesta (`venue_rrpp`) — y si no cumple algo, se
-  rechaza con un mensaje claro (para que el comprador pueda corregir el
-  nickname antes de pagar, no después).
+  existir, ser una cuenta `rrpp` de verdad, y estar asignada a ESTA
+  fiesta en concreto (`event_rrpp`) — y si no cumple algo, se rechaza
+  con un mensaje claro (para que el comprador pueda corregir el nickname
+  antes de pagar, no después).
 - **Con Redsys, la atribución se guarda en el propio pedido**
   (`payment_orders.sold_by_rrpp_id`) desde que se inicia el pago — las
   entradas todavía no existen en ese momento (se crean al confirmar la
@@ -740,7 +777,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/auth/reset-password`  |  —  | Cambia la contraseña con el código. Body: `{ email, code, newPassword }` |
 | GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded` |
 | GET    | `/api/events/:id`           |  —  | Detalle de una fiesta |
-| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`). `location` y `province_id` ya NO se piden — se copian de la discoteca elegida |
+| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`). `location` y `province_id` ya NO se piden — se copian de la discoteca elegida. Si no se manda `image`, se usa la foto por defecto de la discoteca (si tiene una) |
 | POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ buyer_ids: [...] }` — cada una recibe su propia entrada. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | GET    | `/api/users/search?q=`      |  ✓  | Busca personas por nombre/nickname (sin email) — para que un RRPP encuentre a quién venderle. Rol rrpp o admin |
@@ -758,7 +795,8 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/tickets/:code/checkin`|  ✓  | Valida una entrada por su código (el que lleva el QR) y la marca como usada. Solo funciona si la fiesta es tuya y todavía no ha terminado. |
 | GET    | `/api/tickets/:code/view`   |  —  | Página pública con el QR de la entrada — a esto lleva el enlace del email |
 | GET    | `/api/venues`               |  —  | Lista las discotecas/salas conocidas (para el selector de categoría) |
-| POST   | `/api/venues`               |  ✓  | Añade una discoteca nueva. Body: `{ name, province_id, address }` — los tres obligatorios, solo admin |
+| POST   | `/api/venues`               |  ✓  | Añade una discoteca nueva. Body: `{ name, province_id, address, default_image }` — los tres primeros obligatorios, `default_image` opcional, solo admin |
+| PATCH  | `/api/venues/:id/default-image` |  ✓  | Pone o cambia la foto por defecto de una discoteca ya creada. Body: `{ default_image }` (o `null` para quitarla) — solo admin |
 | GET    | `/api/provinces`            |  —  | Lista pública de provincias |
 | POST   | `/api/provinces`            |  ✓  | Añade una provincia nueva. Body: `{ name }` — solo admin |
 | DELETE | `/api/venues/:id`           |  ✓  | Borra una discoteca — solo admin, y solo si no tiene ninguna fiesta activa |
@@ -766,10 +804,10 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | GET    | `/api/venues/:id/validators/search?q=` |  ✓  | Busca entre todas las cuentas con rol validador, por nombre/nickname/email |
 | POST   | `/api/venues/:id/validators` |  ✓  | Añade un validador a la discoteca. Body: `{ validator_id }` |
 | DELETE | `/api/venues/:id/validators/:validatorId` |  ✓  | Quita a un validador de la discoteca |
-| GET    | `/api/venues/:id/rrpp`      |  ✓  | Quién puede vender entradas en efectivo de esta discoteca — organizador (solo la suya) o admin |
-| GET    | `/api/venues/:id/rrpp/search?q=` |  ✓  | Busca compradores y RRPP por nombre/nickname/email, para añadir |
-| POST   | `/api/venues/:id/rrpp`     |  ✓  | Añade a alguien como RRPP de la discoteca. Body: `{ user_id }` — si era comprador, lo convierte en RRPP al momento |
-| DELETE | `/api/venues/:id/rrpp/:rrppId` |  ✓  | Quita a alguien de la lista de RRPP de la discoteca (no le retira el rol) |
+| GET    | `/api/events/:id/rrpp`      |  ✓  | Quién puede vender entradas de ESTA fiesta — organizador (solo si es la suya) o admin |
+| GET    | `/api/events/:id/rrpp/search?q=` |  ✓  | Busca compradores y RRPP por nombre/nickname/email, para añadir a esta fiesta |
+| POST   | `/api/events/:id/rrpp`     |  ✓  | Añade a alguien como RRPP de esta fiesta. Body: `{ user_id }` — si era comprador, lo convierte en RRPP al momento |
+| DELETE | `/api/events/:id/rrpp/:rrppId` |  ✓  | Quita a alguien de la lista de RRPP de esta fiesta (no le retira el rol) |
 | GET    | `/api/admin/users`          |  ✓  | Busca usuarios por email/nickname/nombre (`?q=`) — solo admin |
 | PATCH  | `/api/admin/users/:id/role` |  ✓  | Cambia el rol de un usuario. Body: `{ role }` — solo admin |
 | GET    | `/api/admin/organizadores`  |  ✓  | Lista todas las cuentas con rol organizador, con su discoteca asignada — solo admin |

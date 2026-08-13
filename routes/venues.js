@@ -3,6 +3,8 @@ import { pool } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/requireAuth.js";
 import { hasEventEnded } from "../eventTiming.js";
 
+const MAX_IMAGE_LENGTH = 4 * 1024 * 1024;
+
 export const venuesRouter = Router();
 
 // GET /api/venues
@@ -13,7 +15,7 @@ export const venuesRouter = Router();
 venuesRouter.get("/", async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT venues.id, venues.name, venues.address, venues.province_id, provinces.name AS province_name
+      `SELECT venues.id, venues.name, venues.address, venues.province_id, venues.default_image_base64, provinces.name AS province_name
        FROM venues
        LEFT JOIN provinces ON provinces.id = venues.province_id
        ORDER BY venues.name ASC`
@@ -23,6 +25,7 @@ venuesRouter.get("/", async (req, res, next) => {
         id: r.id,
         name: r.name,
         address: r.address,
+        defaultImage: r.default_image_base64,
         province: r.province_id ? { id: r.province_id, name: r.province_name } : null,
       }))
     );
@@ -35,12 +38,15 @@ venuesRouter.get("/", async (req, res, next) => {
 // Añade una discoteca nueva — solo admin (antes también podía un
 // organizador, pero ahora exige provincia y dirección, que son datos que
 // tiene que fijar el admin, no cada organizador a su gusto). Body:
-// { name, province_id, address }.
+// { name, province_id, address, default_image }. default_image es
+// opcional — si no se manda, la discoteca simplemente no tiene foto por
+// defecto todavía (se le puede añadir después con PATCH).
 venuesRouter.post("/", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const name = String(req.body?.name || "").trim();
     const address = String(req.body?.address || "").trim();
     const provinceId = Number(req.body?.province_id);
+    const defaultImage = req.body?.default_image || null;
 
     if (!name) {
       return res.status(400).json({ error: "El nombre de la discoteca es obligatorio." });
@@ -54,6 +60,9 @@ venuesRouter.post("/", requireAuth, requireRole("admin"), async (req, res, next)
     if (!provinceId) {
       return res.status(400).json({ error: "province_id (la provincia) es obligatoria." });
     }
+    if (defaultImage && (typeof defaultImage !== "string" || defaultImage.length > MAX_IMAGE_LENGTH)) {
+      return res.status(400).json({ error: "La imagen es demasiado grande o no es válida." });
+    }
     const provinceCheck = await pool.query("SELECT id, name FROM provinces WHERE id = $1", [provinceId]);
     if (!provinceCheck.rows[0]) {
       return res.status(400).json({ error: "Esa provincia no existe." });
@@ -65,15 +74,41 @@ venuesRouter.post("/", requireAuth, requireRole("admin"), async (req, res, next)
     }
 
     const { rows } = await pool.query(
-      "INSERT INTO venues (name, province_id, address, created_by) VALUES ($1, $2, $3, $4) RETURNING id, name, address, province_id",
-      [name, provinceId, address, req.user.id]
+      "INSERT INTO venues (name, province_id, address, default_image_base64, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, address, province_id, default_image_base64",
+      [name, provinceId, address, defaultImage, req.user.id]
     );
     res.status(201).json({
       id: rows[0].id,
       name: rows[0].name,
       address: rows[0].address,
+      defaultImage: rows[0].default_image_base64,
       province: { id: provinceCheck.rows[0].id, name: provinceCheck.rows[0].name },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/venues/:id/default-image
+// Pone o cambia la foto por defecto de una discoteca ya creada — para
+// discotecas antiguas (de antes de esta función) que todavía no tienen
+// ninguna, o para cambiarla más adelante. Body: { default_image } —
+// null o cadena vacía la quita.
+venuesRouter.patch("/:id/default-image", requireAuth, requireRole("admin"), async (req, res, next) => {
+  try {
+    const venueId = Number(req.params.id);
+    const defaultImage = req.body?.default_image || null;
+    if (defaultImage && (typeof defaultImage !== "string" || defaultImage.length > MAX_IMAGE_LENGTH)) {
+      return res.status(400).json({ error: "La imagen es demasiado grande o no es válida." });
+    }
+
+    const { rows } = await pool.query(
+      "UPDATE venues SET default_image_base64 = $1 WHERE id = $2 RETURNING id, name, default_image_base64",
+      [defaultImage, venueId]
+    );
+    if (!rows[0]) return res.status(404).json({ error: "Esa discoteca no existe." });
+
+    res.json({ id: rows[0].id, name: rows[0].name, defaultImage: rows[0].default_image_base64 });
   } catch (err) {
     next(err);
   }
@@ -220,118 +255,6 @@ venuesRouter.delete("/:id/validators/:validatorId", requireAuth, requireRole("or
       venueId,
       req.params.validatorId,
     ]);
-    res.json({ ok: true });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// GET /api/venues/:id/rrpp
-// Quién puede vender entradas en efectivo de esta discoteca ahora mismo.
-venuesRouter.get("/:id/rrpp", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
-  try {
-    const venueId = Number(req.params.id);
-    if (!canManageVenueStaff(req, venueId)) {
-      return res.status(403).json({ error: "Esta discoteca no es la tuya." });
-    }
-
-    const { rows } = await pool.query(
-      `SELECT users.id, users.name, users.nickname, users.email
-       FROM venue_rrpp
-       JOIN users ON users.id = venue_rrpp.rrpp_id
-       WHERE venue_rrpp.venue_id = $1
-       ORDER BY users.name ASC`,
-      [venueId]
-    );
-    res.json(rows);
-  } catch (err) {
-    next(err);
-  }
-});
-
-// GET /api/venues/:id/rrpp/search?q=nombre
-// Busca gente para añadir como RRPP de esta discoteca. A diferencia de la
-// búsqueda de validadores, aquí SÍ pueden salir compradores normales —
-// añadirlos como RRPP los convierte en ese rol al momento (ver POST de
-// abajo). No salen cuentas con otro rol (organizador/validador/admin):
-// esas no se pueden convertir en RRPP desde aquí.
-venuesRouter.get("/:id/rrpp/search", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
-  try {
-    const venueId = Number(req.params.id);
-    if (!canManageVenueStaff(req, venueId)) {
-      return res.status(403).json({ error: "Esta discoteca no es la tuya." });
-    }
-
-    const q = String(req.query.q || "").trim();
-    let sql = "SELECT id, name, nickname, email, role FROM users WHERE role IN ('comprador', 'rrpp')";
-    const params = [];
-    if (q) {
-      params.push(`%${q}%`);
-      sql += ` AND (name ILIKE $1 OR nickname ILIKE $1 OR email ILIKE $1)`;
-    }
-    sql += " ORDER BY name ASC LIMIT 30";
-
-    const { rows } = await pool.query(sql, params);
-    res.json(rows);
-  } catch (err) {
-    next(err);
-  }
-});
-
-// POST /api/venues/:id/rrpp
-// Añade a alguien como RRPP de esta discoteca. Body: { user_id }. Si la
-// persona todavía es un comprador normal, se convierte en RRPP al
-// momento como parte de esta misma acción — un organizador puede dar
-// este rol en concreto (y solo este), aunque no pueda tocar ningún otro.
-venuesRouter.post("/:id/rrpp", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
-  try {
-    const venueId = Number(req.params.id);
-    if (!canManageVenueStaff(req, venueId)) {
-      return res.status(403).json({ error: "Esta discoteca no es la tuya." });
-    }
-
-    const userId = Number(req.body?.user_id);
-    if (!userId) {
-      return res.status(400).json({ error: "user_id es obligatorio." });
-    }
-
-    const userCheck = await pool.query("SELECT id, role FROM users WHERE id = $1", [userId]);
-    if (!userCheck.rows[0]) return res.status(404).json({ error: "Ese usuario no existe." });
-    const currentRole = userCheck.rows[0].role;
-    if (currentRole !== "comprador" && currentRole !== "rrpp") {
-      return res.status(400).json({
-        error: "Esa cuenta ya tiene otro rol (organizador, validador o admin) y no se puede convertir en RRPP desde aquí.",
-      });
-    }
-
-    if (currentRole === "comprador") {
-      await pool.query("UPDATE users SET role = 'rrpp' WHERE id = $1", [userId]);
-    }
-
-    await pool.query(
-      "INSERT INTO venue_rrpp (venue_id, rrpp_id, assigned_by) VALUES ($1, $2, $3) ON CONFLICT (venue_id, rrpp_id) DO NOTHING",
-      [venueId, userId, req.user.id]
-    );
-
-    const { rows } = await pool.query("SELECT id, name, nickname, email, role FROM users WHERE id = $1", [userId]);
-    res.status(201).json(rows[0]);
-  } catch (err) {
-    next(err);
-  }
-});
-
-// DELETE /api/venues/:id/rrpp/:rrppId
-// Quita a alguien de la lista de RRPP de esta discoteca. No le retira el
-// rol (podría estar asignado a otra discoteca, o querer conservarlo) —
-// solo deja de poder vender en efectivo aquí.
-venuesRouter.delete("/:id/rrpp/:rrppId", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
-  try {
-    const venueId = Number(req.params.id);
-    if (!canManageVenueStaff(req, venueId)) {
-      return res.status(403).json({ error: "Esta discoteca no es la tuya." });
-    }
-
-    await pool.query("DELETE FROM venue_rrpp WHERE venue_id = $1 AND rrpp_id = $2", [venueId, req.params.rrppId]);
     res.json({ ok: true });
   } catch (err) {
     next(err);
