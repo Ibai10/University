@@ -61,10 +61,11 @@ meRouter.get("/merchandise", requireAuth, async (req, res, next) => {
          merchandise_purchases.unit_price_cents, merchandise_purchases.purchased_at,
          merchandise_purchases.delivered_at,
          merchandise.id AS merchandise_id, merchandise.name, merchandise.description, merchandise.image_base64,
-         residencias.name AS residencia_name
+         residencias.name AS residencia_name, facultades.name AS facultad_name
        FROM merchandise_purchases
        JOIN merchandise ON merchandise.id = merchandise_purchases.merchandise_id
        LEFT JOIN residencias ON residencias.id = merchandise.residencia_id
+       LEFT JOIN facultades ON facultades.id = merchandise.facultad_id
        WHERE merchandise_purchases.buyer_id = $1
        ORDER BY merchandise_purchases.purchased_at DESC`,
       [req.user.id]

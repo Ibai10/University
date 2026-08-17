@@ -122,6 +122,18 @@ export async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
+    -- Igual que una residencia, pero para facultades — módulo aparte a
+    -- propósito (no reutiliza residencias), con su propio código de
+    -- acceso, merchandising y galería de fotos. Ver events.facultad_id,
+    -- merchandise.facultad_id y facultad_photos más abajo.
+    CREATE TABLE IF NOT EXISTS facultades (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      code TEXT UNIQUE NOT NULL,
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     CREATE TABLE IF NOT EXISTS events (
       id SERIAL PRIMARY KEY,
       organizer_id INTEGER NOT NULL REFERENCES users(id),
@@ -153,6 +165,11 @@ export async function initDb() {
       -- hasta ahora). Con un valor = exclusiva para quien pertenezca a
       -- esa residencia; el resto de la gente ni la ve en el listado.
       residencia_id INTEGER REFERENCES residencias(id),
+      -- Igual que residencia_id, pero para facultades — un evento puede
+      -- ser exclusivo de una residencia, de una facultad, de las dos a
+      -- la vez, o de ninguna (pública). La visibilidad se calcula
+      -- combinando ambas condiciones con OR.
+      facultad_id INTEGER REFERENCES facultades(id),
       -- Provincia de la fiesta — obligatoria a partir de esta función
       -- (se exige en POST /api/events), pero nullable aquí en la base de
       -- datos para no romper las fiestas que ya existieran de antes.
@@ -262,6 +279,10 @@ export async function initDb() {
       -- el historial de quien ya lo compró) no desaparece, solo se queda
       -- "huérfano" de residencia — ver DELETE /api/residencias/:id.
       residencia_id INTEGER REFERENCES residencias(id),
+      -- Mismo criterio que residencia_id, pero para facultades. Un
+      -- producto pertenece a una residencia O a una facultad, nunca a
+      -- las dos (se valida al crearlo).
+      facultad_id INTEGER REFERENCES facultades(id),
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
@@ -320,6 +341,15 @@ export async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
+    CREATE TABLE IF NOT EXISTS facultad_photos (
+      id SERIAL PRIMARY KEY,
+      facultad_id INTEGER NOT NULL REFERENCES facultades(id),
+      image_base64 TEXT NOT NULL,
+      caption TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     -- Migraciones para bases de datos que ya existían antes de estos
     -- cambios. Van SIEMPRE antes de los índices/constraints que dependan
     -- de las columnas nuevas — un índice sobre una columna que aún no
@@ -335,6 +365,7 @@ export async function initDb() {
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS rrpp_sale_type TEXT;
     ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
     ALTER TABLE merchandise ADD COLUMN IF NOT EXISTS stock INTEGER;
+    ALTER TABLE merchandise ADD COLUMN IF NOT EXISTS facultad_id INTEGER REFERENCES facultades(id);
     ALTER TABLE merchandise ALTER COLUMN residencia_id DROP NOT NULL;
     ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS points_redeemed INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS discount_cents INTEGER NOT NULL DEFAULT 0;
@@ -342,7 +373,9 @@ export async function initDb() {
     -- A qué residencia pertenece este usuario (NULL = a ninguna) — se
     -- rellena al introducir el código de una residencia en la app.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS residencia_id INTEGER REFERENCES residencias(id);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS facultad_id INTEGER REFERENCES facultades(id);
     ALTER TABLE events ADD COLUMN IF NOT EXISTS residencia_id INTEGER REFERENCES residencias(id);
+    ALTER TABLE events ADD COLUMN IF NOT EXISTS facultad_id INTEGER REFERENCES facultades(id);
     ALTER TABLE events ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
     ALTER TABLE venues ADD COLUMN IF NOT EXISTS province_id INTEGER REFERENCES provinces(id);
     ALTER TABLE venues ADD COLUMN IF NOT EXISTS address TEXT;
@@ -379,6 +412,7 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_loyalty_user ON loyalty_transactions(user_id);
     CREATE INDEX IF NOT EXISTS idx_users_residencia ON users(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_events_residencia ON events(residencia_id);
+    CREATE INDEX IF NOT EXISTS idx_events_facultad ON events(facultad_id);
     CREATE INDEX IF NOT EXISTS idx_events_province ON events(province_id);
     CREATE INDEX IF NOT EXISTS idx_merchandise_residencia ON merchandise(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_merch_orders_buyer ON merchandise_orders(buyer_id);

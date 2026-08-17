@@ -10,6 +10,7 @@ import { provincesRouter } from "./routes/provinces.js";
 import { adminRouter } from "./routes/admin.js";
 import { paymentsRouter } from "./routes/payments.js";
 import { residenciasRouter } from "./routes/residencias.js";
+import { facultadesRouter } from "./routes/facultades.js";
 import { usersRouter } from "./routes/users.js";
 import { merchandisePurchasesRouter } from "./routes/merchandisePurchases.js";
 
@@ -49,6 +50,7 @@ app.use("/api/provinces", provincesRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/payments", paymentsRouter);
 app.use("/api/residencias", residenciasRouter);
+app.use("/api/facultades", facultadesRouter);
 app.use("/api/users", usersRouter);
 app.use("/api/merchandise-purchases", merchandisePurchasesRouter);
 

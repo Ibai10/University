@@ -60,8 +60,9 @@ async function getAssignedRrppEventIds(user) {
 
 async function withAvailability(event, assignedRrppEventIds = null) {
   const { sold, validated, soldViaRrpp, soldViaRrppCash, soldViaRrppReferral } = await ticketStatsFor(event.id);
-  const { residencia_name, province_name, ...rest } = event;
+  const { residencia_name, facultad_name, province_name, ...rest } = event;
   const residencia = event.residencia_id ? { id: event.residencia_id, name: residencia_name } : null;
+  const facultad = event.facultad_id ? { id: event.facultad_id, name: facultad_name } : null;
   const province = event.province_id ? { id: event.province_id, name: province_name } : null;
   return {
     ...rest,
@@ -72,6 +73,7 @@ async function withAvailability(event, assignedRrppEventIds = null) {
     soldViaRrppReferral,
     available: Math.max(0, event.capacity - sold),
     residencia,
+    facultad,
     province,
     // Si quien pregunta es un RRPP, dice si ESTA fiesta en concreto es
     // una de las suyas — la app lo usa para decidir si mostrar el botón
@@ -219,9 +221,10 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
       if (!venueName) return res.json([]);
 
       const { rows } = await pool.query(
-        `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
+        `SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name
          FROM events
          LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
          WHERE events.status = 'published' AND events.category = $1
          ORDER BY events.event_date ASC, events.event_time ASC`,
@@ -249,9 +252,10 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
       }
 
       const { rows } = await pool.query(
-        `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
+        `SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name
          FROM events
          LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
          WHERE events.status = 'published' AND events.category = ANY($1)
          ORDER BY events.event_date ASC, events.event_time ASC`,
@@ -263,23 +267,35 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
 
     const { category, q, province_id } = req.query;
     let sql = `
-      SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
+      SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name
       FROM events
       LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
       WHERE events.status = 'published'
     `;
     const params = [];
 
-    // Un admin ve todo, sea de la residencia que sea (igual que ya hacía
-    // el detalle de una fiesta individual — aquí se me había olvidado).
+    // Un admin ve todo, sea de la residencia o facultad que sea (igual
+    // que ya hacía el detalle de una fiesta individual — aquí se me
+    // había olvidado). Para cualquier otro: una fiesta pública (sin
+    // residencia NI facultad) siempre se ve; una exclusiva de
+    // residencia o de facultad solo se ve si perteneces a esa en
+    // concreto — cada exclusividad se comprueba por separado, no hace
+    // falta pertenecer a las dos si la fiesta solo exige una.
     if (req.user?.role === "admin") {
-      // sin filtro de residencia
-    } else if (req.user?.residenciaId) {
-      params.push(req.user.residenciaId);
-      sql += ` AND (events.residencia_id IS NULL OR events.residencia_id = $${params.length})`;
+      // sin filtro
     } else {
-      sql += ` AND events.residencia_id IS NULL`;
+      const conditions = ["(events.residencia_id IS NULL AND events.facultad_id IS NULL)"];
+      if (req.user?.residenciaId) {
+        params.push(req.user.residenciaId);
+        conditions.push(`events.residencia_id = $${params.length}`);
+      }
+      if (req.user?.facultadId) {
+        params.push(req.user.facultadId);
+        conditions.push(`events.facultad_id = $${params.length}`);
+      }
+      sql += ` AND (${conditions.join(" OR ")})`;
     }
 
     if (category && category !== "Todas") {
@@ -331,17 +347,19 @@ eventsRouter.get("/mine", requireAuth, async (req, res, next) => {
       const venueName = venueResult.rows[0]?.name;
       if (!venueName) return res.json([]);
 
-      sql = `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
+      sql = `SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name
              FROM events
              LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
              WHERE events.category = $1 AND events.archived_at IS NULL
              ORDER BY events.created_at DESC`;
       params = [venueName];
     } else {
-      sql = `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
+      sql = `SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name
              FROM events
              LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
              WHERE events.organizer_id = $1 AND events.archived_at IS NULL
              ORDER BY events.created_at DESC`;
@@ -365,10 +383,11 @@ eventsRouter.get("/mine", requireAuth, async (req, res, next) => {
 eventsRouter.get("/others", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name,
+      `SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name,
               users.name AS organizer_name, users.nickname AS organizer_nickname
        FROM events
        LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
        LEFT JOIN users ON users.id = events.organizer_id
        WHERE events.organizer_id != $1 AND events.archived_at IS NULL
@@ -392,9 +411,10 @@ eventsRouter.get("/others", requireAuth, requireRole("admin"), async (req, res, 
 eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT events.*, residencias.name AS residencia_name, provinces.name AS province_name
+      `SELECT events.*, residencias.name AS residencia_name, facultades.name AS facultad_name, provinces.name AS province_name
        FROM events
        LEFT JOIN residencias ON residencias.id = events.residencia_id
+         LEFT JOIN facultades ON facultades.id = events.facultad_id
          LEFT JOIN provinces ON provinces.id = events.province_id
        WHERE events.id = $1`,
       [req.params.id]
@@ -402,10 +422,19 @@ eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
     const event = rows[0];
     if (!event) return res.status(404).json({ error: "Evento no encontrado." });
 
-    // Si es exclusiva de una residencia, solo la ve quien pertenezca a
-    // ella (o un admin, que ve todo).
-    if (event.residencia_id && event.residencia_id !== req.user?.residenciaId && req.user?.role !== "admin") {
-      return res.status(404).json({ error: "Evento no encontrado." });
+    // Si es exclusiva de una residencia y/o de una facultad, solo la ve
+    // quien pertenezca a AL MENOS UNA de las que tenga puestas (o un
+    // admin, que ve todo) — mismo criterio OR que ya usa el listado de
+    // Explorar.
+    if (!req.user || req.user.role !== "admin") {
+      const needsResidencia = !!event.residencia_id;
+      const needsFacultad = !!event.facultad_id;
+      const matchesResidencia = needsResidencia && event.residencia_id === req.user?.residenciaId;
+      const matchesFacultad = needsFacultad && event.facultad_id === req.user?.facultadId;
+      const isExclusive = needsResidencia || needsFacultad;
+      if (isExclusive && !matchesResidencia && !matchesFacultad) {
+        return res.status(404).json({ error: "Evento no encontrado." });
+      }
     }
 
     res.json(await withAvailability(event, await getAssignedRrppEventIds(req.user)));
@@ -423,7 +452,7 @@ eventsRouter.get("/:id", optionalAuth, async (req, res, next) => {
 // comprobación de verdad, por si alguien se salta la app).
 eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
   try {
-    const { title, description, event_date, event_time, end_time, price, capacity, image, residencia_id } =
+    const { title, description, event_date, event_time, end_time, price, capacity, image, residencia_id, facultad_id } =
       req.body || {};
     let { category } = req.body || {};
     const limitOnePerBuyer = req.body?.limit_one_per_buyer === true;
@@ -517,15 +546,34 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
       residenciaName = residenciaCheck.rows[0].name;
     }
 
+    let facultadId = null;
+    let facultadName = null;
+    if (facultad_id) {
+      if (req.user.role !== "admin") {
+        return res.status(403).json({ error: "Solo un admin puede marcar una fiesta como exclusiva de una facultad." });
+      }
+      const facultadCheck = await pool.query("SELECT id, name FROM facultades WHERE id = $1", [facultad_id]);
+      if (!facultadCheck.rows[0]) {
+        return res.status(400).json({ error: "Esa facultad no existe." });
+      }
+      facultadId = facultadCheck.rows[0].id;
+      facultadName = facultadCheck.rows[0].name;
+    }
+
     const { rows } = await pool.query(
-      `INSERT INTO events (organizer_id, title, category, description, location, event_date, event_time, end_time, price_cents, base_price_cents, commission_percent, capacity, image_base64, residencia_id, limit_one_per_buyer, province_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+      `INSERT INTO events (organizer_id, title, category, description, location, event_date, event_time, end_time, price_cents, base_price_cents, commission_percent, capacity, image_base64, residencia_id, facultad_id, limit_one_per_buyer, province_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
        RETURNING *`,
-      [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, finalImage, residenciaId, limitOnePerBuyer, provinceResult.rows[0].id]
+      [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, finalImage, residenciaId, facultadId, limitOnePerBuyer, provinceResult.rows[0].id]
     );
 
     res.status(201).json(
-      await withAvailability({ ...rows[0], residencia_name: residenciaName, province_name: provinceResult.rows[0].name })
+      await withAvailability({
+        ...rows[0],
+        residencia_name: residenciaName,
+        facultad_name: facultadName,
+        province_name: provinceResult.rows[0].name,
+      })
     );
   } catch (err) {
     next(err);

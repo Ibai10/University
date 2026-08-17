@@ -39,6 +39,12 @@ async function getResidenciaInfo(residenciaId) {
   return rows[0] ? { id: rows[0].id, name: rows[0].name } : null;
 }
 
+async function getFacultadInfo(facultadId) {
+  if (!facultadId) return null;
+  const { rows } = await pool.query("SELECT id, name FROM facultades WHERE id = $1", [facultadId]);
+  return rows[0] ? { id: rows[0].id, name: rows[0].name } : null;
+}
+
 async function getOrganizerVenueInfo(venueId) {
   if (!venueId) return null;
   const { rows } = await pool.query(
@@ -97,7 +103,7 @@ authRouter.post("/register", async (req, res, next) => {
 
     const role = await ensureAdminBootstrap(insert.rows[0].id, normalizedEmail, insert.rows[0].role);
 
-    const user = { id: insert.rows[0].id, email: normalizedEmail, name, nickname: trimmedNickname, role, residencia: null, organizerVenue: null };
+    const user = { id: insert.rows[0].id, email: normalizedEmail, name, nickname: trimmedNickname, role, residencia: null, facultad: null, organizerVenue: null };
     const token = signToken(user);
     res.status(201).json({ token, user });
   } catch (err) {
@@ -123,9 +129,10 @@ authRouter.post("/login", async (req, res, next) => {
 
     const role = await ensureAdminBootstrap(row.id, normalizedEmail, row.role);
     const residencia = await getResidenciaInfo(row.residencia_id);
+    const facultad = await getFacultadInfo(row.facultad_id);
     const organizerVenue = await getOrganizerVenueInfo(row.organizer_venue_id);
 
-    const user = { id: row.id, email: row.email, name: row.name, nickname: row.nickname, role, residencia, organizerVenue };
+    const user = { id: row.id, email: row.email, name: row.name, nickname: row.nickname, role, residencia, facultad, organizerVenue };
     const token = signToken(user);
     res.json({ token, user });
   } catch (err) {
@@ -216,6 +223,7 @@ authRouter.post("/reset-password", async (req, res, next) => {
     // Te dejamos ya con sesión iniciada, para no obligarte a hacer login
     // aparte justo después de cambiar la contraseña.
     const residencia = await getResidenciaInfo(user.residencia_id);
+    const facultad = await getFacultadInfo(user.facultad_id);
     const organizerVenue = await getOrganizerVenueInfo(user.organizer_venue_id);
     const authUser = {
       id: user.id,
@@ -224,6 +232,7 @@ authRouter.post("/reset-password", async (req, res, next) => {
       nickname: user.nickname,
       role: user.role,
       residencia,
+      facultad,
       organizerVenue,
     };
     const token = signToken(authUser);

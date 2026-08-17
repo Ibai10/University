@@ -543,6 +543,42 @@ resulta útil el porqué**:
    comprador. `fetchEvents()` en el frontend ahora manda el token si lo
    tiene.
 
+## Facultades
+
+Mismo concepto que una residencia, pero para facultades — módulo
+independiente a propósito (no reutiliza `residencias`, tiene su propia
+tabla, su propio código, su propio catálogo y su propia galería), aunque
+funciona exactamente igual por dentro y comparte toda la infraestructura
+de merchandising/pagos ya construida para residencias:
+
+- **Solo un admin puede crear una facultad** (`POST /api/facultades`),
+  con el mismo generador de código único de 8 caracteres.
+- **Cualquier usuario se une con ese código** (`POST /api/facultades/join`)
+  — se guarda en `users.facultad_id`. Puede salir (`POST
+  /api/facultades/leave`) o unirse a otra distinta más adelante.
+- **Solo un admin puede marcar una fiesta como exclusiva** de una
+  facultad al publicarla (`POST /api/events` admite un `facultad_id`
+  opcional, además del `residencia_id` que ya existía).
+- **Una fiesta puede ser exclusiva de una residencia, de una facultad,
+  de las dos a la vez, o de ninguna** — la visibilidad se calcula
+  combinando ambas condiciones con OR: si perteneces a AL MENOS UNA de
+  las que tenga puestas, la ves (no hace falta pertenecer a las dos si
+  la fiesta solo exige una). Mismo doble punto de comprobación que ya
+  tenían las residencias (el listado y el detalle individual).
+- **El merchandising y las fotos son la MISMA infraestructura que ya
+  usan las residencias** — la tabla `merchandise` tiene tanto
+  `residencia_id` como `facultad_id` (nullable los dos, un producto
+  pertenece a una discoteca... a una residencia o a una facultad, no a
+  las dos a la vez), y las rutas de `facultades.js` son prácticamente un
+  calco de las de `residencias.js`, con el mismo criterio de acceso
+  (`GET/POST/DELETE /api/facultades/:id/merchandise`,
+  `GET/POST/DELETE /api/facultades/:id/photos`).
+- **Borrar una facultad** sigue exactamente las mismas reglas que borrar
+  una residencia: no se puede si tiene alguna fiesta activa, ni si tiene
+  merchandising sin entregar — y al borrarla, los productos y las fiestas
+  no se destruyen, solo se quedan sin facultad asociada (igual que ya
+  pasaba con residencias); las fotos sí se borran del todo.
+
 ## Pago con tarjeta (Redsys / TPV Virtual)
 
 Redsys es el sistema que usan la mayoría de bancos españoles (Santander,
@@ -835,6 +871,18 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | GET    | `/api/residencias/:id/photos` |  ✓  | Galería de fotos de una residencia — mismo criterio de acceso que el merchandising |
 | POST   | `/api/residencias/:id/photos` |  ✓  | Sube una foto. Body: `{ image, caption }` — solo admin |
 | DELETE | `/api/residencias/:id/photos/:photoId` |  ✓  | Borra una foto de la galería — solo admin |
+| GET    | `/api/facultades`           |  ✓  | Lista las facultades con su código — solo admin |
+| POST   | `/api/facultades`           |  ✓  | Crea una facultad y le genera un código único. Body: `{ name }` — solo admin |
+| DELETE | `/api/facultades/:id`       |  ✓  | Borra una facultad — solo admin, solo si no tiene fiestas activas ni merchandising sin entregar |
+| POST   | `/api/facultades/join`      |  ✓  | Te une a una facultad por su código. Body: `{ code }` |
+| POST   | `/api/facultades/leave`     |  ✓  | Dejas de pertenecer a tu facultad actual |
+| GET    | `/api/facultades/:id/merchandise` |  ✓  | Catálogo de una facultad — solo lo ve quien pertenezca a ella (o admin). Para un admin, cada producto incluye además `sold`/`delivered` |
+| POST   | `/api/facultades/:id/merchandise` |  ✓  | Añade un producto al catálogo. Body: `{ name, description, price, image, stock }` — solo admin |
+| POST   | `/api/facultades/:id/merchandise/:merchId/pay` |  ✓  | Inicia un pago DE VERDAD con Redsys por unidades de un producto — solo quien pertenezca a esa facultad (o admin) |
+| DELETE | `/api/facultades/:id/merchandise/:itemId` |  ✓  | Borra un producto del catálogo — solo admin |
+| GET    | `/api/facultades/:id/photos` |  ✓  | Galería de fotos de una facultad — mismo criterio de acceso que el merchandising |
+| POST   | `/api/facultades/:id/photos` |  ✓  | Sube una foto. Body: `{ image, caption }` — solo admin |
+| DELETE | `/api/facultades/:id/photos/:photoId` |  ✓  | Borra una foto de la galería — solo admin |
 
 ### Ejemplo rápido con curl
 
@@ -878,6 +926,7 @@ backend/
     admin.js           buscar usuarios y cambiar su rol (solo admin)
     payments.js         formulario de pago, webhook de Redsys, estado del pedido
     residencias.js       crear residencias, unirse por código, catálogo de merchandising (con iniciar pago) y galería de fotos
+    facultades.js         igual que residencias.js, pero para facultades (calco independiente)
     merchandisePurchases.js  confirmar el pago, ver el QR y validar la entrega de un producto comprado
     users.js              buscar personas por nombre/nickname (para la venta en efectivo del RRPP)
 ```
