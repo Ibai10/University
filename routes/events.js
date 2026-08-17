@@ -230,7 +230,7 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
          ORDER BY events.event_date ASC, events.event_time ASC`,
         [venueName]
       );
-      const withStats = await Promise.all(rows.map(withAvailability));
+      const withStats = await Promise.all(rows.map((row) => withAvailability(row)));
       return res.json(withStats);
     }
 
@@ -261,7 +261,7 @@ eventsRouter.get("/", optionalAuth, async (req, res, next) => {
          ORDER BY events.event_date ASC, events.event_time ASC`,
         [venueNames]
       );
-      const withStats = await Promise.all(rows.map(withAvailability));
+      const withStats = await Promise.all(rows.map((row) => withAvailability(row)));
       return res.json(withStats);
     }
 
@@ -367,7 +367,7 @@ eventsRouter.get("/mine", requireAuth, async (req, res, next) => {
     }
 
     const { rows } = await pool.query(sql, params);
-    const withStats = await Promise.all(rows.map(withAvailability));
+    const withStats = await Promise.all(rows.map((row) => withAvailability(row)));
     res.json(withStats);
   } catch (err) {
     next(err);
