@@ -457,6 +457,41 @@ por una.
   veía un botón que luego no funcionaba. Ahora el botón solo aparece
   donde de verdad se puede vender.
 
+### Un RRPP también puede vender merchandising en efectivo (por producto)
+
+Mismo patrón exacto que con las fiestas, pero aplicado a cada **producto**
+en concreto en vez de a cada fiesta — un RRPP no puede vender en efectivo
+todo el catálogo de una residencia o facultad, solo los productos donde
+un admin lo haya asignado explícitamente, uno por uno.
+
+- **`merchandise_rrpp`** es la tabla de asignación — calco exacto de
+  `event_rrpp`, pero con `merchandise_id` en vez de `event_id`. Montada
+  en `routes/merchandiseRrpp.js`, en `/api/merchandise` (no en
+  `residencias.js` ni `facultades.js`, porque un producto ya tiene un id
+  único sea de una residencia o de una facultad — no hace falta saber a
+  cuál pertenece para gestionar su RRPP).
+- **Solo un admin gestiona el RRPP de un producto** (a diferencia de las
+  fiestas, donde un organizador también podía) — porque solo un admin
+  crea y gestiona merchandising en general, nunca un organizador.
+  `GET/POST/DELETE /api/merchandise/:id/rrpp` y
+  `GET /api/merchandise/:id/rrpp/search?q=`, mismo comportamiento que sus
+  equivalentes de fiestas (si la persona añadida era `comprador`, se
+  convierte en `rrpp` al momento; quitarla no le retira el rol).
+- **`POST /api/merchandise/:id/cash-sale`** crea la compra al momento,
+  sin pasar por Redsys — descuenta stock igual que cualquier otra compra,
+  y manda el email con el código de recogida. A diferencia de la venta en
+  efectivo de entradas (varias personas, 1 unidad cada una), aquí es **una
+  persona + una cantidad** (`{ buyer_id, quantity }`) — tiene más sentido
+  cuando alguien paga en persona por, por ejemplo, 2 sudaderas de una vez.
+- **`merchandise_purchases.sold_by_rrpp_id`** guarda quién la vendió —
+  mismo campo que ya tiene `tickets`, pero aquí no hace falta distinguir
+  tipo (`rrpp_sale_type`) porque el merchandising, de momento, no admite
+  atribución por nickname en la compra normal, solo venta en efectivo.
+- **`GET /api/residencias/:id/merchandise` y
+  `GET /api/facultades/:id/merchandise` exponen `isAssignedRrpp`** por
+  producto — mismo patrón que las fiestas, para que la app sepa en qué
+  productos mostrar el botón "Vender en efectivo".
+
 ### Atribuir una compra normal a un RRPP, por nickname
 
 Además de la venta en efectivo, un RRPP también puede ganarse la venta de
@@ -861,9 +896,14 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | DELETE | `/api/residencias/:id`      |  ✓  | Borra una residencia — solo admin, solo si no tiene fiestas activas ni merchandising sin entregar |
 | POST   | `/api/residencias/join`     |  ✓  | Te une a una residencia por su código. Body: `{ code }` |
 | POST   | `/api/residencias/leave`    |  ✓  | Dejas de pertenecer a tu residencia actual |
-| GET    | `/api/residencias/:id/merchandise` |  ✓  | Catálogo de una residencia — solo lo ve quien pertenezca a ella (o admin). Para un admin, cada producto incluye además `sold`/`delivered` |
+| GET    | `/api/residencias/:id/merchandise` |  ✓  | Catálogo de una residencia — solo lo ve quien pertenezca a ella (o admin). Para un admin, cada producto incluye además `sold`/`delivered`; para un RRPP, `isAssignedRrpp` |
 | POST   | `/api/residencias/:id/merchandise` |  ✓  | Añade un producto al catálogo. Body: `{ name, description, price, image, stock }` — solo admin |
 | POST   | `/api/residencias/:id/merchandise/:merchId/pay` |  ✓  | Inicia un pago DE VERDAD con Redsys por unidades de un producto — solo quien pertenezca a esa residencia (o admin) |
+| GET    | `/api/merchandise/:id/rrpp` |  ✓  | Quién puede vender ESTE producto en efectivo — solo admin |
+| GET    | `/api/merchandise/:id/rrpp/search?q=` |  ✓  | Busca compradores y RRPP por nombre/nickname/email, para añadir a este producto |
+| POST   | `/api/merchandise/:id/rrpp` |  ✓  | Añade a alguien como RRPP de este producto. Body: `{ user_id }` — si era comprador, lo convierte en RRPP al momento |
+| DELETE | `/api/merchandise/:id/rrpp/:rrppId` |  ✓  | Quita a alguien de la lista de RRPP de este producto (no le retira el rol) |
+| POST   | `/api/merchandise/:id/cash-sale` |  ✓  | Un RRPP asignado a este producto (o admin) vende unidades en efectivo. Body: `{ buyer_id, quantity }` |
 | GET    | `/api/me/merchandise`      |  ✓  | Tus productos comprados, con su código de recogida |
 | GET    | `/api/merchandise-purchases/:code/view` |  —  | Página pública con el QR de una unidad comprada — a esto lleva el enlace del email |
 | POST   | `/api/merchandise-purchases/:code/checkin` |  ✓  | Marca una unidad como entregada/recogida — solo admin |
@@ -876,7 +916,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | DELETE | `/api/facultades/:id`       |  ✓  | Borra una facultad — solo admin, solo si no tiene fiestas activas ni merchandising sin entregar |
 | POST   | `/api/facultades/join`      |  ✓  | Te une a una facultad por su código. Body: `{ code }` |
 | POST   | `/api/facultades/leave`     |  ✓  | Dejas de pertenecer a tu facultad actual |
-| GET    | `/api/facultades/:id/merchandise` |  ✓  | Catálogo de una facultad — solo lo ve quien pertenezca a ella (o admin). Para un admin, cada producto incluye además `sold`/`delivered` |
+| GET    | `/api/facultades/:id/merchandise` |  ✓  | Catálogo de una facultad — solo lo ve quien pertenezca a ella (o admin). Para un admin, cada producto incluye además `sold`/`delivered`; para un RRPP, `isAssignedRrpp` |
 | POST   | `/api/facultades/:id/merchandise` |  ✓  | Añade un producto al catálogo. Body: `{ name, description, price, image, stock }` — solo admin |
 | POST   | `/api/facultades/:id/merchandise/:merchId/pay` |  ✓  | Inicia un pago DE VERDAD con Redsys por unidades de un producto — solo quien pertenezca a esa facultad (o admin) |
 | DELETE | `/api/facultades/:id/merchandise/:itemId` |  ✓  | Borra un producto del catálogo — solo admin |
@@ -928,6 +968,7 @@ backend/
     residencias.js       crear residencias, unirse por código, catálogo de merchandising (con iniciar pago) y galería de fotos
     facultades.js         igual que residencias.js, pero para facultades (calco independiente)
     merchandisePurchases.js  confirmar el pago, ver el QR y validar la entrega de un producto comprado
+    merchandiseRrpp.js        RRPP por producto (asignar/quitar) y venta en efectivo de merchandising
     users.js              buscar personas por nombre/nickname (para la venta en efectivo del RRPP)
 ```
 

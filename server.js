@@ -13,6 +13,7 @@ import { residenciasRouter } from "./routes/residencias.js";
 import { facultadesRouter } from "./routes/facultades.js";
 import { usersRouter } from "./routes/users.js";
 import { merchandisePurchasesRouter } from "./routes/merchandisePurchases.js";
+import { merchandiseRrppRouter } from "./routes/merchandiseRrpp.js";
 
 const app = express();
 
@@ -53,6 +54,7 @@ app.use("/api/residencias", residenciasRouter);
 app.use("/api/facultades", facultadesRouter);
 app.use("/api/users", usersRouter);
 app.use("/api/merchandise-purchases", merchandisePurchasesRouter);
+app.use("/api/merchandise", merchandiseRrppRouter);
 
 // Manejador de errores por si algo revienta de forma inesperada.
 app.use((err, req, res, next) => {

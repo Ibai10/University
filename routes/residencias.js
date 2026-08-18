@@ -4,6 +4,7 @@ import { pool } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/requireAuth.js";
 import { generateOrderCode } from "../redsys.js";
 import { stockAvailable } from "./merchandisePurchases.js";
+import { getAssignedMerchRrppIds } from "./merchandiseRrpp.js";
 import { hasEventEnded } from "../eventTiming.js";
 
 export const residenciasRouter = Router();
@@ -170,10 +171,15 @@ residenciasRouter.get("/:id/merchandise", requireAuth, async (req, res, next) =>
       "SELECT * FROM merchandise WHERE residencia_id = $1 ORDER BY created_at DESC",
       [residenciaId]
     );
+    const assignedMerchRrppIds = await getAssignedMerchRrppIds(req.user);
     const withStock = await Promise.all(
       rows.map(async (item) => {
         const available = await stockAvailable(item.id, item.stock);
-        const enriched = { ...item, available: available === Infinity ? null : available };
+        const enriched = {
+          ...item,
+          available: available === Infinity ? null : available,
+          isAssignedRrpp: assignedMerchRrppIds ? assignedMerchRrppIds.has(item.id) : false,
+        };
 
         // Las estadísticas de ventas/entregas son información de gestión
         // (como "vendidas/validadas" en una fiesta) — solo se calculan y

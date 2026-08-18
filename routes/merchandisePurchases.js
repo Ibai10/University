@@ -7,7 +7,7 @@ import { sendMerchandiseEmail } from "../email.js";
 
 export const merchandisePurchasesRouter = Router();
 
-function genPurchaseCode() {
+export function genPurchaseCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let s = "";
   for (let i = 0; i < 8; i++) s += chars[crypto.randomInt(chars.length)];

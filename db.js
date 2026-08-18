@@ -295,6 +295,19 @@ export async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
+    -- Igual que event_rrpp, pero para vender un producto de merchandising
+    -- en efectivo — un RRPP se asigna a un PRODUCTO en concreto, no a
+    -- toda la residencia/facultad, así que solo puede vender en efectivo
+    -- los productos donde lo hayan añadido explícitamente.
+    CREATE TABLE IF NOT EXISTS merchandise_rrpp (
+      id SERIAL PRIMARY KEY,
+      merchandise_id INTEGER NOT NULL REFERENCES merchandise(id),
+      rrpp_id INTEGER NOT NULL REFERENCES users(id),
+      assigned_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(merchandise_id, rrpp_id)
+    );
+
     -- Un pedido de pago de merchandising — mismo patrón que
     -- payment_orders (pending -> paid/failed vía la notificación de
     -- Redsys), pero para productos en vez de entradas.
@@ -323,6 +336,13 @@ export async function initDb() {
       unit_price_cents INTEGER NOT NULL,
       code TEXT UNIQUE NOT NULL,
       order_id TEXT,
+      -- Si no es NULL, esta unidad se vendió en efectivo por un RRPP
+      -- asignado a este producto (merchandise_rrpp) — igual que
+      -- tickets.sold_by_rrpp_id, pero aquí no hace falta distinguir tipo
+      -- (cash/referral) porque de momento el merchandising solo se puede
+      -- vender en efectivo o por la compra normal con tarjeta, no hay
+      -- atribución por nickname para productos.
+      sold_by_rrpp_id INTEGER REFERENCES users(id),
       status TEXT NOT NULL DEFAULT 'valid' CHECK (status IN ('valid','used','refunded')),
       purchased_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       delivered_at TIMESTAMPTZ
@@ -364,6 +384,7 @@ export async function initDb() {
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS rrpp_sale_type TEXT;
     ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
+    ALTER TABLE merchandise_purchases ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
     ALTER TABLE merchandise ADD COLUMN IF NOT EXISTS stock INTEGER;
     ALTER TABLE merchandise ADD COLUMN IF NOT EXISTS facultad_id INTEGER REFERENCES facultades(id);
     ALTER TABLE merchandise ALTER COLUMN residencia_id DROP NOT NULL;
@@ -427,5 +448,7 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_venue_rrpp_rrpp ON venue_rrpp(rrpp_id);
     CREATE INDEX IF NOT EXISTS idx_event_rrpp_event ON event_rrpp(event_id);
     CREATE INDEX IF NOT EXISTS idx_event_rrpp_rrpp ON event_rrpp(rrpp_id);
+    CREATE INDEX IF NOT EXISTS idx_merchandise_rrpp_merch ON merchandise_rrpp(merchandise_id);
+    CREATE INDEX IF NOT EXISTS idx_merchandise_rrpp_rrpp ON merchandise_rrpp(rrpp_id);
   `);
 }
