@@ -113,3 +113,41 @@ meRouter.get("/rrpp-sales", requireAuth, async (req, res, next) => {
     next(err);
   }
 });
+
+// GET /api/me/merchandise-rrpp-sales
+// "Mis productos vendidos" para un RRPP — igual que /rrpp-sales pero
+// para merchandising en vez de entradas, y solo lo suyo (a diferencia de
+// GET /api/merchandise/rrpp-sales, que es la vista global de admin con
+// TODOS los RRPP). Junta ventas de residencias y facultades juntas,
+// agrupadas por producto.
+meRouter.get("/merchandise-rrpp-sales", requireAuth, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         merchandise.id AS merchandise_id, merchandise.name AS merchandise_name,
+         COALESCE(residencias.name, facultades.name) AS org_name,
+         CASE WHEN merchandise.residencia_id IS NOT NULL THEN 'residencia' ELSE 'facultad' END AS org_kind,
+         COUNT(*) AS count
+       FROM merchandise_purchases
+       JOIN merchandise ON merchandise.id = merchandise_purchases.merchandise_id
+       LEFT JOIN residencias ON residencias.id = merchandise.residencia_id
+       LEFT JOIN facultades ON facultades.id = merchandise.facultad_id
+       WHERE merchandise_purchases.sold_by_rrpp_id = $1
+         AND merchandise_purchases.status IN ('valid', 'used')
+       GROUP BY merchandise.id, merchandise.name, residencias.name, facultades.name, merchandise.residencia_id
+       ORDER BY count DESC, merchandise.name ASC`,
+      [req.user.id]
+    );
+    res.json(
+      rows.map((r) => ({
+        merchandiseId: r.merchandise_id,
+        merchandiseName: r.merchandise_name,
+        orgName: r.org_name,
+        orgKind: r.org_kind,
+        count: Number(r.count),
+      }))
+    );
+  } catch (err) {
+    next(err);
+  }
+});

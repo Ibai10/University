@@ -31,6 +31,49 @@ export async function getAssignedMerchRrppIds(user) {
   return new Set(rows.map((r) => r.merchandise_id));
 }
 
+// GET /api/merchandise/rrpp-sales
+// Vista global para el admin: qué RRPP ha vendido qué producto y cuánto
+// — a diferencia de la venta en efectivo por producto (que ya sabe quién
+// puede vender cada uno), esto es un resumen de TODO lo ya vendido, para
+// tener un vistazo completo sin tener que entrar producto por producto.
+// Va ANTES de "/:id/rrpp" para que "rrpp-sales" no se confunda con un id.
+merchandiseRrppRouter.get("/rrpp-sales", requireAuth, requireRole("admin"), async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         users.id AS rrpp_id, users.name AS rrpp_name, users.nickname AS rrpp_nickname,
+         merchandise.id AS merchandise_id, merchandise.name AS merchandise_name,
+         COALESCE(residencias.name, facultades.name) AS org_name,
+         CASE WHEN merchandise.residencia_id IS NOT NULL THEN 'residencia' ELSE 'facultad' END AS org_kind,
+         COUNT(*) AS count
+       FROM merchandise_purchases
+       JOIN users ON users.id = merchandise_purchases.sold_by_rrpp_id
+       JOIN merchandise ON merchandise.id = merchandise_purchases.merchandise_id
+       LEFT JOIN residencias ON residencias.id = merchandise.residencia_id
+       LEFT JOIN facultades ON facultades.id = merchandise.facultad_id
+       WHERE merchandise_purchases.sold_by_rrpp_id IS NOT NULL
+         AND merchandise_purchases.status IN ('valid', 'used')
+       GROUP BY users.id, users.name, users.nickname, merchandise.id, merchandise.name,
+                residencias.name, facultades.name, merchandise.residencia_id
+       ORDER BY users.name ASC, count DESC`
+    );
+    res.json(
+      rows.map((r) => ({
+        rrppId: r.rrpp_id,
+        rrppName: r.rrpp_name,
+        rrppNickname: r.rrpp_nickname,
+        merchandiseId: r.merchandise_id,
+        merchandiseName: r.merchandise_name,
+        orgName: r.org_name,
+        orgKind: r.org_kind,
+        count: Number(r.count),
+      }))
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/merchandise/:id/rrpp
 // Quién puede vender ESTE producto en efectivo — solo admin, ya que solo
 // un admin crea/gestiona el merchandising (nunca un organizador).

@@ -491,6 +491,21 @@ un admin lo haya asignado explícitamente, uno por uno.
   `GET /api/facultades/:id/merchandise` exponen `isAssignedRrpp`** por
   producto — mismo patrón que las fiestas, para que la app sepa en qué
   productos mostrar el botón "Vender en efectivo".
+- **`GET /api/merchandise/rrpp-sales`** es una vista global, solo para
+  admin — a diferencia de todo lo anterior (que es por producto), esta
+  agrupa **todas** las ventas en efectivo de merchandising por RRPP, sea
+  el producto de una residencia o de una facultad, para tener un vistazo
+  completo de quién ha vendido qué sin tener que entrar producto por
+  producto. Responde una fila por cada combinación (RRPP, producto):
+  `{ rrppId, rrppName, rrppNickname, merchandiseId, merchandiseName,
+  orgName, orgKind, count }` — `orgKind` es `'residencia'` o `'facultad'`,
+  según a cuál pertenezca el producto.
+- **`GET /api/me/merchandise-rrpp-sales`** es la versión personal de esa
+  misma idea — cualquier RRPP puede consultar sus PROPIAS ventas de
+  merchandising (filtrado por `sold_by_rrpp_id = req.user.id`, sin exigir
+  rol admin), igual que ya existía `GET /api/me/rrpp-sales` para sus
+  ventas de entradas. La app las junta en la misma pantalla "Mis ventas",
+  con pestañas "Entradas" y "Productos".
 
 ### Atribuir una compra normal a un RRPP, por nickname
 
@@ -871,6 +886,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | GET    | `/api/events/:id/rrpp-sales` |  ✓  | Desglose de cuántas entradas ha vendido cada RRPP en esa fiesta, distinguiendo `cashCount`/`referralCount` — organizador de su discoteca, o admin |
 | GET    | `/api/me/tickets`           |  ✓  | Tus entradas compradas — cada una incluye `expired: true` si es 'valid' y la fiesta ya terminó sin usarse |
 | GET    | `/api/me/rrpp-sales`        |  ✓  | "Mis ventas" de un RRPP: fiestas donde ha vendido entradas, con el total de cada una y el desglose `cashCount`/`referralCount` |
+| GET    | `/api/me/merchandise-rrpp-sales` |  ✓  | "Mis ventas" de merchandising de un RRPP: productos que ha vendido en efectivo, de residencias y facultades juntas, con el total de cada uno |
 | POST   | `/api/tickets/:code/checkin`|  ✓  | Valida una entrada por su código (el que lleva el QR) y la marca como usada. Solo funciona si la fiesta es tuya y todavía no ha terminado. |
 | GET    | `/api/tickets/:code/view`   |  —  | Página pública con el QR de la entrada — a esto lleva el enlace del email |
 | GET    | `/api/venues`               |  —  | Lista las discotecas/salas conocidas (para el selector de categoría) |
@@ -904,6 +920,7 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/merchandise/:id/rrpp` |  ✓  | Añade a alguien como RRPP de este producto. Body: `{ user_id }` — si era comprador, lo convierte en RRPP al momento |
 | DELETE | `/api/merchandise/:id/rrpp/:rrppId` |  ✓  | Quita a alguien de la lista de RRPP de este producto (no le retira el rol) |
 | POST   | `/api/merchandise/:id/cash-sale` |  ✓  | Un RRPP asignado a este producto (o admin) vende unidades en efectivo. Body: `{ buyer_id, quantity }` |
+| GET    | `/api/merchandise/rrpp-sales` |  ✓  | Vista global para el admin: qué RRPP ha vendido qué producto y cuántas unidades, de todas las residencias y facultades juntas |
 | GET    | `/api/me/merchandise`      |  ✓  | Tus productos comprados, con su código de recogida |
 | GET    | `/api/merchandise-purchases/:code/view` |  —  | Página pública con el QR de una unidad comprada — a esto lleva el enlace del email |
 | POST   | `/api/merchandise-purchases/:code/checkin` |  ✓  | Marca una unidad como entregada/recogida — solo admin |
