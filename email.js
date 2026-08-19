@@ -32,7 +32,7 @@ export async function sendTicketEmail({ to, buyerName, tickets, event }) {
       const viewUrl = `${PUBLIC_APP_URL}/api/tickets/${ticket.code}/view`;
       return `
         <div style="background:#050B1E;border:1px solid #22355C;border-radius:12px;padding:14px;margin-top:${i === 0 ? "20" : "10"}px;">
-          <p style="color:#8B96C4;font-size:12px;margin:0 0 8px;">Entrada ${i + 1} de ${count} · <span style="font-family:monospace;color:#E91E8C;">${ticket.code}</span></p>
+          <p style="color:#8B96C4;font-size:12px;margin:0 0 8px;">Entrada ${i + 1} de ${count}${ticket.ticket_type_name ? ` · ${ticket.ticket_type_name}` : ""} · <span style="font-family:monospace;color:#E91E8C;">${ticket.code}</span></p>
           <a href="${viewUrl}" style="display:block;text-align:center;background:#E91E8C;color:#050B1E;font-weight:bold;font-size:14px;text-decoration:none;padding:12px;border-radius:999px;">
             Ver esta entrada y su QR
           </a>

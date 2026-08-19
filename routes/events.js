@@ -58,12 +58,48 @@ async function getAssignedRrppEventIds(user) {
   return new Set(rows.map((r) => r.event_id));
 }
 
+// Cada tipo de entrada de una fiesta, con sus propias estadísticas
+// (vendidas/disponibles) calculadas por separado — el aforo y las ventas
+// de un tipo nunca se mezclan con las de otro, cada uno tiene el suyo.
+async function ticketTypesWithStats(eventId) {
+  const { rows: types } = await pool.query(
+    "SELECT * FROM ticket_types WHERE event_id = $1 ORDER BY sort_order ASC, id ASC",
+    [eventId]
+  );
+  const { rows: stats } = await pool.query(
+    `SELECT ticket_type_id,
+            COALESCE(SUM(quantity) FILTER (WHERE status IN ('valid', 'used')), 0) AS sold,
+            COALESCE(SUM(quantity) FILTER (WHERE status = 'used'), 0) AS validated
+     FROM tickets
+     WHERE event_id = $1 AND ticket_type_id IS NOT NULL
+     GROUP BY ticket_type_id`,
+    [eventId]
+  );
+  const statsByType = new Map(stats.map((s) => [s.ticket_type_id, s]));
+  return types.map((t) => {
+    const s = statsByType.get(t.id);
+    const sold = s ? Number(s.sold) : 0;
+    return {
+      ...t,
+      sold,
+      validated: s ? Number(s.validated) : 0,
+      available: Math.max(0, t.capacity - sold),
+    };
+  });
+}
+
 async function withAvailability(event, assignedRrppEventIds = null) {
   const { sold, validated, soldViaRrpp, soldViaRrppCash, soldViaRrppReferral } = await ticketStatsFor(event.id);
-  const { residencia_name, facultad_name, province_name, ...rest } = event;
+  const { residencia_name, facultad_name, province_name, ticket_types, ...rest } = event;
   const residencia = event.residencia_id ? { id: event.residencia_id, name: residencia_name } : null;
   const facultad = event.facultad_id ? { id: event.facultad_id, name: facultad_name } : null;
   const province = event.province_id ? { id: event.province_id, name: province_name } : null;
+  // ticket_types ya calculado (por ejemplo, justo tras crear la fiesta)
+  // se reutiliza tal cual, envuelto igual que lo haría
+  // ticketTypesWithStats — evita una consulta extra innecesaria.
+  const ticketTypes = ticket_types
+    ? ticket_types.map((t) => ({ ...t, sold: 0, validated: 0, available: t.capacity }))
+    : await ticketTypesWithStats(event.id);
   return {
     ...rest,
     sold,
@@ -75,6 +111,12 @@ async function withAvailability(event, assignedRrppEventIds = null) {
     residencia,
     facultad,
     province,
+    // Tipos de entrada de esta fiesta (Normal, VIP...), cada uno con su
+    // propio precio, aforo, vendidas y disponibles — lo que antes vivía
+    // suelto en el propio evento ahora es siempre a través de esta
+    // lista; sold/available/price_cents/capacity a nivel de fiesta se
+    // conservan como resumen para no romper nada que ya los lea así.
+    ticketTypes,
     // Si quien pregunta es un RRPP, dice si ESTA fiesta en concreto es
     // una de las suyas — la app lo usa para decidir si mostrar el botón
     // de "Compra en efectivo" (antes se mostraba solo mirando el rol,
@@ -152,11 +194,17 @@ export async function confirmPaidOrder(orderCode) {
   const eventResult = await pool.query("SELECT * FROM events WHERE id = $1", [order.event_id]);
   const event = eventResult.rows[0];
 
+  const ticketTypeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1", [order.ticket_type_id]);
+  const ticketType = ticketTypeResult.rows[0];
+
   // Vuelve a comprobar el aforo AHORA — puede haber pasado tiempo desde
   // que se inició el pago y alguien más podría haber agotado las entradas
-  // mientras tanto.
-  const { sold } = await ticketStatsFor(event.id);
-  const available = event.capacity - sold;
+  // de este tipo mientras tanto.
+  const soldResult = await pool.query(
+    "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+    [ticketType.id]
+  );
+  const available = ticketType.capacity - Number(soldResult.rows[0].sold);
   if (order.quantity > available) {
     await pool.query("UPDATE payment_orders SET status = 'failed', redsys_response = $1 WHERE id = $2", [
       "sin_aforo_al_confirmar",
@@ -173,12 +221,12 @@ export async function confirmPaidOrder(orderCode) {
     }
     const unitPrice = Math.round(order.amount_cents / order.quantity);
     const ticketResult = await pool.query(
-      `INSERT INTO tickets (event_id, buyer_id, quantity, unit_price_cents, total_cents, code, order_id, sold_by_rrpp_id, rrpp_sale_type)
-       VALUES ($1, $2, 1, $3, $3, $4, $5, $6, $7)
+      `INSERT INTO tickets (event_id, ticket_type_id, buyer_id, quantity, unit_price_cents, total_cents, code, order_id, sold_by_rrpp_id, rrpp_sale_type)
+       VALUES ($1, $2, $3, 1, $4, $4, $5, $6, $7, $8)
        RETURNING *`,
-      [event.id, order.buyer_id, unitPrice, code, order.order_code, order.sold_by_rrpp_id, order.sold_by_rrpp_id ? "referral" : null]
+      [event.id, ticketType.id, order.buyer_id, unitPrice, code, order.order_code, order.sold_by_rrpp_id, order.sold_by_rrpp_id ? "referral" : null]
     );
-    tickets.push(ticketResult.rows[0]);
+    tickets.push({ ...ticketResult.rows[0], ticket_type_name: ticketType.name });
   }
 
   await pool.query("UPDATE payment_orders SET status = 'paid', paid_at = now() WHERE id = $1", [order.id]);
@@ -567,12 +615,25 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
       [req.user.id, title, venueName, description || "", location, event_date, event_time, end_time, priceCents, basePriceCents, commissionPercent, cap, finalImage, residenciaId, facultadId, limitOnePerBuyer, provinceResult.rows[0].id]
     );
 
+    // Toda fiesta se crea SIEMPRE con un tipo "Normal", con el precio y
+    // el aforo que se acaban de pedir en este mismo formulario — así el
+    // formulario de publicar no cambia de raíz, y desde el primer
+    // momento hay algo que vender. Se pueden añadir más tipos después
+    // (POST /api/events/:id/ticket-types).
+    const normalTypeResult = await pool.query(
+      `INSERT INTO ticket_types (event_id, name, price_cents, base_price_cents, commission_percent, capacity, sort_order)
+       VALUES ($1, 'Normal', $2, $3, $4, $5, 0)
+       RETURNING *`,
+      [rows[0].id, priceCents, basePriceCents, commissionPercent, cap]
+    );
+
     res.status(201).json(
       await withAvailability({
         ...rows[0],
         residencia_name: residenciaName,
         facultad_name: facultadName,
         province_name: provinceResult.rows[0].name,
+        ticket_types: normalTypeResult.rows,
       })
     );
   } catch (err) {
@@ -610,10 +671,25 @@ eventsRouter.post("/:id/purchase", requireAuth, requireRole("comprador", "organi
       return res.status(400).json({ error: "Esta fiesta solo permite comprar 1 entrada por persona." });
     }
 
-    const { sold } = await ticketStatsFor(event.id);
-    const available = event.capacity - sold;
+    // El tipo de entrada (Normal, VIP...) es obligatorio — toda fiesta
+    // tiene al menos el tipo "Normal" desde que se crea, así que no hay
+    // caso en que no se pueda pedir uno.
+    const ticketTypeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1 AND event_id = $2", [
+      req.body?.ticket_type_id,
+      event.id,
+    ]);
+    const ticketType = ticketTypeResult.rows[0];
+    if (!ticketType) {
+      return res.status(400).json({ error: "ticket_type_id no corresponde a ningún tipo de entrada de esta fiesta." });
+    }
+
+    const soldResult = await pool.query(
+      "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+      [ticketType.id]
+    );
+    const available = ticketType.capacity - Number(soldResult.rows[0].sold);
     if (quantity > available) {
-      return res.status(409).json({ error: `Solo quedan ${available} entradas disponibles.` });
+      return res.status(409).json({ error: `Solo quedan ${available} entradas de "${ticketType.name}" disponibles.` });
     }
 
     // Nickname opcional del RRPP a quien atribuir la venta — si viene, se
@@ -642,12 +718,12 @@ eventsRouter.post("/:id/purchase", requireAuth, requireRole("comprador", "organi
     for (let i = 0; i < quantity; i++) {
       const code = await uniqueCode();
       const { rows } = await pool.query(
-        `INSERT INTO tickets (event_id, buyer_id, quantity, unit_price_cents, total_cents, code, order_id, sold_by_rrpp_id, rrpp_sale_type)
-         VALUES ($1, $2, 1, $3, $3, $4, $5, $6, $7)
+        `INSERT INTO tickets (event_id, ticket_type_id, buyer_id, quantity, unit_price_cents, total_cents, code, order_id, sold_by_rrpp_id, rrpp_sale_type)
+         VALUES ($1, $2, $3, 1, $4, $4, $5, $6, $7, $8)
          RETURNING *`,
-        [event.id, req.user.id, event.price_cents, code, orderId, soldByRrppId, soldByRrppId ? "referral" : null]
+        [event.id, ticketType.id, req.user.id, ticketType.price_cents, code, orderId, soldByRrppId, soldByRrppId ? "referral" : null]
       );
-      tickets.push(rows[0]);
+      tickets.push({ ...rows[0], ticket_type_name: ticketType.name });
     }
 
     // El email se envía después de confirmar la compra, y un fallo aquí no
@@ -709,10 +785,22 @@ eventsRouter.post("/:id/cash-sale", requireAuth, requireRole("rrpp", "admin"), a
       return res.status(400).json({ error: "Selecciona al menos una persona." });
     }
 
-    const { sold } = await ticketStatsFor(event.id);
-    const available = event.capacity - sold;
+    const ticketTypeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1 AND event_id = $2", [
+      req.body?.ticket_type_id,
+      event.id,
+    ]);
+    const ticketType = ticketTypeResult.rows[0];
+    if (!ticketType) {
+      return res.status(400).json({ error: "ticket_type_id no corresponde a ningún tipo de entrada de esta fiesta." });
+    }
+
+    const soldResult = await pool.query(
+      "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+      [ticketType.id]
+    );
+    const available = ticketType.capacity - Number(soldResult.rows[0].sold);
     if (buyerIds.length > available) {
-      return res.status(409).json({ error: `Solo quedan ${available} entradas disponibles.` });
+      return res.status(409).json({ error: `Solo quedan ${available} entradas de "${ticketType.name}" disponibles.` });
     }
 
     const buyersResult = await pool.query("SELECT id, email, name FROM users WHERE id = ANY($1)", [buyerIds]);
@@ -736,12 +824,12 @@ eventsRouter.post("/:id/cash-sale", requireAuth, requireRole("rrpp", "admin"), a
     for (const buyerId of buyerIds) {
       const code = await uniqueCode();
       const { rows } = await pool.query(
-        `INSERT INTO tickets (event_id, buyer_id, quantity, unit_price_cents, total_cents, code, order_id, sold_by_rrpp_id, rrpp_sale_type)
-         VALUES ($1, $2, 1, $3, $3, $4, $5, $6, 'cash')
+        `INSERT INTO tickets (event_id, ticket_type_id, buyer_id, quantity, unit_price_cents, total_cents, code, order_id, sold_by_rrpp_id, rrpp_sale_type)
+         VALUES ($1, $2, $3, 1, $4, $4, $5, $6, $7, 'cash')
          RETURNING *`,
-        [event.id, buyerId, event.price_cents, code, orderId, req.user.id]
+        [event.id, ticketType.id, buyerId, ticketType.price_cents, code, orderId, req.user.id]
       );
-      const ticket = rows[0];
+      const ticket = { ...rows[0], ticket_type_name: ticketType.name };
       created.push(ticket);
 
       const buyer = buyersById.get(buyerId);
@@ -801,10 +889,22 @@ eventsRouter.post(
         return res.status(400).json({ error: "Esta fiesta solo permite comprar 1 entrada por persona." });
       }
 
-      const { sold } = await ticketStatsFor(event.id);
-      const available = event.capacity - sold;
+      const ticketTypeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1 AND event_id = $2", [
+        req.body?.ticket_type_id,
+        event.id,
+      ]);
+      const ticketType = ticketTypeResult.rows[0];
+      if (!ticketType) {
+        return res.status(400).json({ error: "ticket_type_id no corresponde a ningún tipo de entrada de esta fiesta." });
+      }
+
+      const soldResult = await pool.query(
+        "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+        [ticketType.id]
+      );
+      const available = ticketType.capacity - Number(soldResult.rows[0].sold);
       if (quantity > available) {
-        return res.status(409).json({ error: `Solo quedan ${available} entradas disponibles.` });
+        return res.status(409).json({ error: `Solo quedan ${available} entradas de "${ticketType.name}" disponibles.` });
       }
 
       // Nickname opcional del RRPP a quien atribuir la venta — se valida
@@ -819,7 +919,7 @@ eventsRouter.post(
         soldByRrppId = resolved.rrppId;
       }
 
-      const rawFullAmount = event.price_cents * quantity;
+      const rawFullAmount = ticketType.price_cents * quantity;
       // No tiene sentido canjear más puntos de los que hacen falta para
       // cubrir el precio entero (redondeado a euros, que es como se
       // descuenta) — así "pointsUsed" siempre corresponde exactamente al
@@ -849,9 +949,9 @@ eventsRouter.post(
       }
 
       await pool.query(
-        `INSERT INTO payment_orders (order_code, event_id, buyer_id, quantity, amount_cents, points_redeemed, discount_cents, sold_by_rrpp_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [orderCode, event.id, req.user.id, quantity, amountCents, pointsUsed, discountCents, soldByRrppId]
+        `INSERT INTO payment_orders (order_code, event_id, ticket_type_id, buyer_id, quantity, amount_cents, points_redeemed, discount_cents, sold_by_rrpp_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [orderCode, event.id, ticketType.id, req.user.id, quantity, amountCents, pointsUsed, discountCents, soldByRrppId]
       );
 
       // El descuento cubre el total entero: nada que cobrar de verdad, así
@@ -887,6 +987,200 @@ async function canManageEvent(req, event) {
   const venueName = venueResult.rows[0]?.name;
   return !!venueName && venueName === event.category;
 }
+
+// GET /api/events/:id/ticket-types
+// Los tipos de entrada de esta fiesta (Normal, VIP...), cada uno con su
+// precio, aforo, vendidas y disponibles — pública, la usa tanto el
+// detalle de una fiesta (para elegir qué comprar) como la gestión de un
+// organizador/admin.
+eventsRouter.get("/:id/ticket-types", optionalAuth, async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT id FROM events WHERE id = $1", [req.params.id]);
+    if (!eventRows[0]) return res.status(404).json({ error: "Evento no encontrado." });
+    res.json(await ticketTypesWithStats(eventRows[0].id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/events/:id/ticket-types
+// Añade un tipo de entrada nuevo a una fiesta ya publicada (por ejemplo,
+// "VIP" además del "Normal" que ya trae desde que se creó) — solo el
+// organizador de esa fiesta, o admin. Mismo esquema de precio que al
+// publicar: se manda el precio BASE y una comisión (0-20%), y aquí se
+// calcula el precio final que de verdad se cobra.
+eventsRouter.post("/:id/ticket-types", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    const name = String(req.body?.name || "").trim();
+    if (!name) {
+      return res.status(400).json({ error: "El nombre del tipo de entrada es obligatorio (ej. \"VIP\")." });
+    }
+    if (name.length > 40) {
+      return res.status(400).json({ error: "El nombre es demasiado largo (máximo 40 caracteres)." });
+    }
+
+    const basePriceCents = Math.round(Number(req.body?.price) * 100);
+    if (!Number.isFinite(basePriceCents) || basePriceCents < 0) {
+      return res.status(400).json({ error: "price debe ser un número mayor o igual a 0." });
+    }
+    const cap = Number(req.body?.capacity);
+    if (!Number.isInteger(cap) || cap <= 0) {
+      return res.status(400).json({ error: "capacity debe ser un entero mayor que 0." });
+    }
+    const commissionPercent = req.body?.commission_percent === undefined ? 0 : Number(req.body.commission_percent);
+    if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 20) {
+      return res.status(400).json({ error: "commission_percent debe ser un número entre 0 y 20." });
+    }
+    const priceCents = Math.round(basePriceCents * (1 + commissionPercent / 100));
+
+    const existingCount = await pool.query("SELECT COUNT(*) AS n FROM ticket_types WHERE event_id = $1", [event.id]);
+    const sortOrder = Number(existingCount.rows[0].n);
+
+    const { rows } = await pool.query(
+      `INSERT INTO ticket_types (event_id, name, price_cents, base_price_cents, commission_percent, capacity, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [event.id, name, priceCents, basePriceCents, commissionPercent, cap, sortOrder]
+    );
+    res.status(201).json({ ...rows[0], sold: 0, validated: 0, available: cap });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/events/:id/ticket-types/:typeId
+// Edita un tipo de entrada ya existente — nombre, precio, comisión o
+// aforo. El aforo nunca puede bajar de lo ya vendido (no tendría sentido
+// dejar "disponibles" en negativo); el resto de campos no tiene esa
+// restricción, ya que solo afectan a ventas futuras.
+eventsRouter.patch("/:id/ticket-types/:typeId", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    const typeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1 AND event_id = $2", [
+      req.params.typeId,
+      event.id,
+    ]);
+    const type = typeResult.rows[0];
+    if (!type) return res.status(404).json({ error: "Ese tipo de entrada no existe." });
+
+    const updates = {};
+    if (req.body?.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ error: "El nombre no puede quedar vacío." });
+      if (name.length > 40) return res.status(400).json({ error: "El nombre es demasiado largo (máximo 40 caracteres)." });
+      updates.name = name;
+    }
+    let basePriceCents = type.base_price_cents;
+    let commissionPercent = Number(type.commission_percent);
+    if (req.body?.price !== undefined) {
+      basePriceCents = Math.round(Number(req.body.price) * 100);
+      if (!Number.isFinite(basePriceCents) || basePriceCents < 0) {
+        return res.status(400).json({ error: "price debe ser un número mayor o igual a 0." });
+      }
+    }
+    if (req.body?.commission_percent !== undefined) {
+      commissionPercent = Number(req.body.commission_percent);
+      if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 20) {
+        return res.status(400).json({ error: "commission_percent debe ser un número entre 0 y 20." });
+      }
+    }
+    if (req.body?.price !== undefined || req.body?.commission_percent !== undefined) {
+      updates.base_price_cents = basePriceCents;
+      updates.commission_percent = commissionPercent;
+      updates.price_cents = Math.round(basePriceCents * (1 + commissionPercent / 100));
+    }
+    if (req.body?.capacity !== undefined) {
+      const cap = Number(req.body.capacity);
+      if (!Number.isInteger(cap) || cap <= 0) {
+        return res.status(400).json({ error: "capacity debe ser un entero mayor que 0." });
+      }
+      const soldResult = await pool.query(
+        "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+        [type.id]
+      );
+      const sold = Number(soldResult.rows[0].sold);
+      if (cap < sold) {
+        return res.status(400).json({
+          error: `No se puede bajar el aforo de este tipo a ${cap} — ya hay ${sold} entrada${sold === 1 ? "" : "s"} vendida${sold === 1 ? "" : "s"}.`,
+        });
+      }
+      updates.capacity = cap;
+    }
+
+    const fields = Object.keys(updates);
+    if (fields.length === 0) {
+      return res.status(400).json({ error: "No se ha mandado ningún campo para actualizar." });
+    }
+    const setClause = fields.map((f, i) => `${f} = $${i + 1}`).join(", ");
+    const { rows } = await pool.query(
+      `UPDATE ticket_types SET ${setClause} WHERE id = $${fields.length + 1} RETURNING *`,
+      [...fields.map((f) => updates[f]), type.id]
+    );
+
+    const soldResult = await pool.query(
+      "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+      [type.id]
+    );
+    const sold = Number(soldResult.rows[0].sold);
+    res.json({ ...rows[0], sold, available: Math.max(0, rows[0].capacity - sold) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/events/:id/ticket-types/:typeId
+// Borra un tipo de entrada — solo si no tiene ninguna venta todavía (no
+// tendría sentido borrar un tipo con entradas ya vendidas, dejaría a esa
+// gente con una entrada "huérfana"). Nunca se puede dejar una fiesta sin
+// ningún tipo — siempre tiene que quedar al menos uno.
+eventsRouter.delete("/:id/ticket-types/:typeId", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: eventRows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = eventRows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es tuya." });
+    }
+
+    const typeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1 AND event_id = $2", [
+      req.params.typeId,
+      event.id,
+    ]);
+    const type = typeResult.rows[0];
+    if (!type) return res.status(404).json({ error: "Ese tipo de entrada no existe." });
+
+    const countResult = await pool.query("SELECT COUNT(*) AS n FROM ticket_types WHERE event_id = $1", [event.id]);
+    if (Number(countResult.rows[0].n) <= 1) {
+      return res.status(400).json({ error: "No se puede borrar el único tipo de entrada que tiene la fiesta." });
+    }
+
+    const soldResult = await pool.query(
+      "SELECT COALESCE(SUM(quantity), 0) AS sold FROM tickets WHERE ticket_type_id = $1 AND status IN ('valid', 'used')",
+      [type.id]
+    );
+    if (Number(soldResult.rows[0].sold) > 0) {
+      return res.status(409).json({ error: "No se puede borrar este tipo de entrada — ya tiene entradas vendidas." });
+    }
+
+    await pool.query("DELETE FROM ticket_types WHERE id = $1", [type.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/events/:id/rrpp
 // Quién puede vender entradas (en efectivo, o por nickname) de ESTA

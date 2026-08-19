@@ -20,9 +20,11 @@ ticketVerifyRouter.post("/:code/checkin", requireAuth, requireRole("organizador"
 
     const { rows } = await pool.query(
       `SELECT tickets.*, events.title AS event_title, events.organizer_id, events.category,
-              events.event_date, events.event_time, events.end_time, events.location
+              events.event_date, events.event_time, events.end_time, events.location,
+              ticket_types.name AS ticket_type_name
        FROM tickets
        JOIN events ON events.id = tickets.event_id
+       LEFT JOIN ticket_types ON ticket_types.id = tickets.ticket_type_id
        WHERE tickets.code = $1`,
       [code]
     );
@@ -81,6 +83,7 @@ ticketVerifyRouter.post("/:code/checkin", requireAuth, requireRole("organizador"
         code: ticket.code,
         quantity: ticket.quantity,
         eventTitle: ticket.event_title,
+        ticketTypeName: ticket.ticket_type_name,
         location: ticket.location,
         eventDate: ticket.event_date,
         eventTime: ticket.event_time,
@@ -103,9 +106,11 @@ ticketVerifyRouter.get("/:code/view", async (req, res, next) => {
 
     const { rows } = await pool.query(
       `SELECT tickets.*, events.title AS event_title, events.category,
-              events.location, events.event_date, events.event_time
+              events.location, events.event_date, events.event_time,
+              ticket_types.name AS ticket_type_name
        FROM tickets
        JOIN events ON events.id = tickets.event_id
+       LEFT JOIN ticket_types ON ticket_types.id = tickets.ticket_type_id
        WHERE tickets.code = $1`,
       [code]
     );
@@ -141,7 +146,7 @@ ticketVerifyRouter.get("/:code/view", async (req, res, next) => {
     <div style="padding:0 24px 28px;text-align:center;">
       <img src="${qrDataUrl}" alt="Código QR de la entrada" style="width:220px;height:220px;border-radius:12px;" />
       <p style="color:#E91E8C;font-family:monospace;font-size:16px;letter-spacing:0.05em;margin:16px 0 4px;">${escapeHtml(ticket.code)}</p>
-      <p style="color:#8B96C4;font-size:13px;margin:0;">${ticket.quantity} entrada${ticket.quantity > 1 ? "s" : ""}</p>
+      <p style="color:#8B96C4;font-size:13px;margin:0;">${ticket.quantity} entrada${ticket.quantity > 1 ? "s" : ""}${ticket.ticket_type_name ? ` · ${escapeHtml(ticket.ticket_type_name)}` : ""}</p>
       ${statusNote}
     </div>
   </div>

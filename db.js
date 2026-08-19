@@ -188,6 +188,32 @@ export async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
+    -- Cada fiesta tiene uno o más tipos de entrada — "Normal", "VIP",
+    -- etc. Al crear una fiesta se crea SIEMPRE un tipo "Normal" con el
+    -- precio/comisión/aforo que se pida en el propio formulario de
+    -- publicar (así el formulario no cambia de raíz, y ninguna fiesta se
+    -- queda sin al menos un tipo). El precio y el aforo que antes vivían
+    -- directamente en "events" ahora son por TIPO — events.price_cents y
+    -- events.capacity se conservan como un resumen (el más barato, y la
+    -- suma de aforos) solo para no romper nada que ya los lea
+    -- directamente (Explorar, tarjetas...), pero ya no son la fuente de
+    -- verdad para cobrar ni para comprobar aforo — eso se hace siempre
+    -- por tipo.
+    CREATE TABLE IF NOT EXISTS ticket_types (
+      id SERIAL PRIMARY KEY,
+      event_id INTEGER NOT NULL REFERENCES events(id),
+      name TEXT NOT NULL,
+      price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
+      base_price_cents INTEGER,
+      commission_percent NUMERIC(4,1) NOT NULL DEFAULT 0 CHECK (commission_percent >= 0 AND commission_percent <= 20),
+      capacity INTEGER NOT NULL CHECK (capacity > 0),
+      -- El orden en que se muestran en la app — el tipo "Normal" que se
+      -- crea junto con la fiesta siempre lleva sort_order = 0, para que
+      -- salga primero.
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     -- REEMPLAZA a venue_rrpp (que se deja intacta arriba, sin tocarla ni
     -- borrarla, solo para no arriesgar un DROP TABLE — pero ya no la usa
     -- ninguna ruta). Ahora un RRPP se asigna a una FIESTA en concreto, no
@@ -211,6 +237,11 @@ export async function initDb() {
     CREATE TABLE IF NOT EXISTS tickets (
       id SERIAL PRIMARY KEY,
       event_id INTEGER NOT NULL REFERENCES events(id),
+      -- Nullable a propósito: las entradas ya vendidas antes de esta
+      -- función no tienen tipo (se muestran como "Entrada" a secas), no
+      -- hace falta inventarles uno con datos que no existían entonces.
+      -- Toda entrada NUEVA sí lo lleva siempre.
+      ticket_type_id INTEGER REFERENCES ticket_types(id),
       buyer_id INTEGER NOT NULL REFERENCES users(id),
       quantity INTEGER NOT NULL CHECK (quantity > 0),
       unit_price_cents INTEGER NOT NULL,
@@ -237,6 +268,11 @@ export async function initDb() {
       id SERIAL PRIMARY KEY,
       order_code TEXT UNIQUE NOT NULL,
       event_id INTEGER NOT NULL REFERENCES events(id),
+      -- Qué tipo de entrada se está pagando (Normal, VIP...) — igual que
+      -- sold_by_rrpp_id, hace falta guardarlo aquí porque las entradas
+      -- todavía no existen cuando se inicia el pago, solo cuando Redsys
+      -- confirma.
+      ticket_type_id INTEGER REFERENCES ticket_types(id),
       buyer_id INTEGER NOT NULL REFERENCES users(id),
       quantity INTEGER NOT NULL CHECK (quantity > 0),
       amount_cents INTEGER NOT NULL,
@@ -382,8 +418,10 @@ export async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'comprador';
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS order_id TEXT;
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
+    ALTER TABLE tickets ADD COLUMN IF NOT EXISTS ticket_type_id INTEGER REFERENCES ticket_types(id);
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS rrpp_sale_type TEXT;
     ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
+    ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS ticket_type_id INTEGER REFERENCES ticket_types(id);
     ALTER TABLE merchandise_purchases ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
     ALTER TABLE merchandise ADD COLUMN IF NOT EXISTS stock INTEGER;
     ALTER TABLE merchandise ADD COLUMN IF NOT EXISTS facultad_id INTEGER REFERENCES facultades(id);
@@ -434,6 +472,8 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_users_residencia ON users(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_events_residencia ON events(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_events_facultad ON events(facultad_id);
+    CREATE INDEX IF NOT EXISTS idx_ticket_types_event ON ticket_types(event_id);
+    CREATE INDEX IF NOT EXISTS idx_tickets_ticket_type ON tickets(ticket_type_id);
     CREATE INDEX IF NOT EXISTS idx_events_province ON events(province_id);
     CREATE INDEX IF NOT EXISTS idx_merchandise_residencia ON merchandise(residencia_id);
     CREATE INDEX IF NOT EXISTS idx_merch_orders_buyer ON merchandise_orders(buyer_id);

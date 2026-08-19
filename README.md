@@ -758,6 +758,52 @@ compra.
   creada antes de esta función se ve afectada, su precio final se queda
   exactamente igual que estaba.
 
+## Varios tipos de entrada por fiesta (Normal, VIP...)
+
+Una fiesta ya no tiene un único precio y un único aforo — tiene uno o
+más **tipos de entrada** (`ticket_types`), cada uno con su propio
+nombre, precio (con el mismo desglose base/comisión de arriba, pero por
+tipo), y aforo. El aforo y las ventas de un tipo nunca se mezclan con
+los de otro: agotar el "VIP" no afecta en nada a la disponibilidad del
+"Normal".
+
+- **Toda fiesta se crea SIEMPRE con un tipo "Normal"**, con el precio y
+  el aforo que se piden en el propio `POST /api/events` — el formulario
+  de publicar no cambia de raíz, y desde el primer momento hay algo que
+  vender. Los demás tipos ("VIP", "Reducida"...) se añaden después.
+- **`GET/POST/PATCH/DELETE /api/events/:id/ticket-types`** — gestionar
+  los tipos de una fiesta ya publicada, solo el organizador de esa
+  fiesta o admin (mismo criterio que `canManageEvent`, el que ya usan
+  cancelar/borrar/RRPP). Al editar, el aforo nunca se puede bajar por
+  debajo de lo ya vendido de ese tipo. Al borrar: nunca se puede dejar
+  una fiesta sin ningún tipo (siempre tiene que quedar al menos uno), y
+  no se puede borrar un tipo que ya tenga alguna entrada vendida.
+- **Las tres formas de conseguir una entrada** (compra instantánea,
+  pago real con Redsys, venta en efectivo de un RRPP) ahora exigen un
+  `ticket_type_id` — se valida que pertenezca a esa fiesta, se
+  comprueba el aforo de ESE tipo en concreto (no el de la fiesta
+  entera), y el precio que se cobra es el de ese tipo. Con Redsys, el
+  tipo elegido se guarda en el pedido pendiente (`payment_orders.ticket_type_id`)
+  desde que se inicia el pago, y se vuelve a comprobar su aforo al
+  confirmarse — por si alguien más agotó ese tipo mientras tanto.
+- **`GET /api/events` y `GET /api/events/:id`** exponen `ticketTypes` en
+  cada fiesta — la lista completa de sus tipos, cada uno ya con
+  `sold`/`validated`/`available` calculados. Los campos `price_cents` y
+  `capacity` a nivel de fiesta se conservan (el precio del tipo
+  "Normal", y la suma de aforos) solo para no romper nada que ya los
+  lea directamente — pero ya no son la fuente de verdad para cobrar ni
+  para comprobar aforo, eso siempre se hace por tipo.
+- **Una fiesta creada ANTES de esta función no tiene ningún tipo** —
+  `ticketTypes: []`. No se le inventa uno con datos que no existían
+  entonces; simplemente no se puede comprar hasta que un admin u
+  organizador le añada uno manualmente desde la gestión de tipos.
+- `tickets.ticket_type_id` es nullable, por el mismo motivo: las
+  entradas ya vendidas antes de esta función no tienen tipo asociado
+  (se muestran sin él), pero toda entrada NUEVA sí lo lleva siempre.
+- El email de confirmación, el checkin en la puerta, y la página
+  pública de una entrada (`/api/tickets/:code/view`) ahora también
+  muestran el nombre del tipo, cuando lo tiene.
+
 ## No se puede comprar tras la hora de fin
 
 Una fiesta se puede comprar hasta su hora de fin (`end_time`) — a partir
@@ -869,13 +915,17 @@ Todas las rutas devuelven JSON. Las que requieren sesión necesitan el header
 | POST   | `/api/auth/login`           |  —  | Inicia sesión. Body: `{ email, password }` |
 | POST   | `/api/auth/forgot-password` |  —  | Pide un código de recuperación por email. Body: `{ email }` |
 | POST   | `/api/auth/reset-password`  |  —  | Cambia la contraseña con el código. Body: `{ email, code, newPassword }` |
-| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded` y, si quien pregunta es RRPP, `isAssignedRrpp` |
+| GET    | `/api/events`               |  —  | Lista fiestas publicadas. Filtros opcionales: `?category=Despedidas&q=gijon&province_id=1` — sin `province_id` se ven todas, con él solo las de esa provincia. Cada fiesta incluye `hasEnded`, `ticketTypes` y, si quien pregunta es RRPP, `isAssignedRrpp` |
 | GET    | `/api/events/:id`           |  —  | Detalle de una fiesta |
-| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`). `location` y `province_id` ya NO se piden — se copian de la discoteca elegida. Si no se manda `image`, se usa la foto por defecto de la discoteca (si tiene una) |
-| POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Admite `rrpp_code` opcional. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
-| POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ buyer_ids: [...] }` — cada una recibe su propia entrada. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
+| POST   | `/api/events`               |  ✓  | Publica una fiesta nueva (admite `image` en base64, `limit_one_per_buyer`, `commission_percent` de 0 a 20, y exige `end_time`). `location` y `province_id` ya NO se piden — se copian de la discoteca elegida. Si no se manda `image`, se usa la foto por defecto de la discoteca (si tiene una). Crea siempre un tipo de entrada "Normal" con el precio/aforo pedidos aquí |
+| GET    | `/api/events/:id/ticket-types` |  —  | Los tipos de entrada de una fiesta, cada uno con `sold`/`validated`/`available` |
+| POST   | `/api/events/:id/ticket-types` |  ✓  | Añade un tipo nuevo. Body: `{ name, price, capacity, commission_percent }` — organizador de esa fiesta o admin |
+| PATCH  | `/api/events/:id/ticket-types/:typeId` |  ✓  | Edita un tipo — el aforo nunca puede bajar de lo ya vendido |
+| DELETE | `/api/events/:id/ticket-types/:typeId` |  ✓  | Borra un tipo — bloqueado si ya tiene ventas, o si es el único que le queda a la fiesta |
+| POST   | `/api/events/:id/purchase`  |  ✓  | Crea la entrada al momento, SIN pago real — pensado para pruebas rápidas, no para producción (ver "Pago con tarjeta" abajo). Body exige `ticket_type_id` (cuál de los tipos de la fiesta), admite `rrpp_code` opcional. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
+| POST   | `/api/events/:id/cash-sale` |  ✓  | Un RRPP (o admin) vende entradas en efectivo a otras personas ya elegidas. Body: `{ ticket_type_id, buyer_ids: [...] }` — cada una recibe su propia entrada de ese tipo. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | GET    | `/api/users/search?q=`      |  ✓  | Busca personas por nombre/nickname (sin email) — para que un RRPP encuentre a quién venderle. Rol rrpp o admin |
-| POST   | `/api/events/:id/pay`       |  ✓  | Inicia un pago con Redsys. Body: `{ quantity, points_to_redeem, rrpp_code }` → `{ orderCode, paid, paymentUrl? , tickets? }`. Si los puntos cubren el total, `paid:true` y llegan las entradas ya creadas, sin pasar por el banco. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
+| POST   | `/api/events/:id/pay`       |  ✓  | Inicia un pago con Redsys. Body: `{ ticket_type_id, quantity, points_to_redeem, rrpp_code }` → `{ orderCode, paid, paymentUrl? , tickets? }`. Si los puntos cubren el total, `paid:true` y llegan las entradas ya creadas, sin pasar por el banco. Rechaza con 409 (`eventEnded:true`) si la fiesta ya terminó |
 | GET    | `/api/me/points`            |  ✓  | Saldo de puntos de fidelidad y las tarifas vigentes |
 | POST   | `/api/payments/notify`      |  —  | Webhook de Redsys (servidor a servidor) — no lo llama nadie a mano |
 | GET    | `/api/payments/:orderCode/status` |  ✓  | Estado de un pedido de pago: `pending` / `paid` / `failed` |

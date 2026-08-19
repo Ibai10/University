@@ -17,9 +17,11 @@ meRouter.get("/tickets", requireAuth, async (req, res, next) => {
          tickets.id, tickets.quantity, tickets.unit_price_cents, tickets.total_cents,
          tickets.code, tickets.status, tickets.purchased_at,
          events.id AS event_id, events.title, events.category,
-         events.location, events.event_date, events.event_time, events.end_time
+         events.location, events.event_date, events.event_time, events.end_time,
+         ticket_types.name AS ticket_type_name
        FROM tickets
        JOIN events ON events.id = tickets.event_id
+       LEFT JOIN ticket_types ON ticket_types.id = tickets.ticket_type_id
        WHERE tickets.buyer_id = $1
        ORDER BY tickets.purchased_at DESC`,
       [req.user.id]
