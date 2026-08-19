@@ -1404,6 +1404,21 @@ eventsRouter.delete("/:id", requireAuth, requireRole("admin"), async (req, res, 
       });
     }
 
+    // Al llegar aquí no hay NINGUNA entrada vendida (ni 'valid' ni
+    // 'used' — ya se comprobó arriba), así que borrar la fiesta no
+    // destruye ningún historial de compra real. Pero puede haber otras
+    // filas sueltas que solo referencian la fiesta sin representar una
+    // venta activa — RRPP asignados, tipos de entrada, pedidos de
+    // Redsys que se quedaron a medias (pendientes o fallidos, nunca
+    // llegaron a convertirse en una entrada), y entradas ya
+    // reembolsadas ('refunded' no cuenta como "vendida" arriba, pero la
+    // fila sigue ahí) — y esas SÍ hay que limpiarlas primero, o la
+    // propia base de datos rechaza el borrado por la relación entre
+    // tablas.
+    await pool.query("DELETE FROM event_rrpp WHERE event_id = $1", [event.id]);
+    await pool.query("DELETE FROM payment_orders WHERE event_id = $1", [event.id]);
+    await pool.query("DELETE FROM tickets WHERE event_id = $1", [event.id]);
+    await pool.query("DELETE FROM ticket_types WHERE event_id = $1", [event.id]);
     await pool.query("DELETE FROM events WHERE id = $1", [event.id]);
     res.json({ ok: true });
   } catch (err) {
