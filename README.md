@@ -1174,3 +1174,4 @@ backend/
 - `GET /api/legal/privacidad` y `GET /api/legal/eliminar-cuenta`: HTML
   público para Google Play. Variable opcional `CONTACT_EMAIL`.
 - Renombrado a Fiestum: `EMAIL_FROM` por defecto, nombre en Redsys, health.
+- Los correos llevan `replyTo` = `CONTACT_EMAIL`, para que las respuestas lleguen a tu buzón real.

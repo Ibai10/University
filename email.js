@@ -12,6 +12,9 @@ import { Resend } from "resend";
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 
 const FROM = process.env.EMAIL_FROM || "Fiestum <onboarding@resend.dev>";
+// Las respuestas de los clientes van al correo de contacto, no al remitente
+// (entradas@... solo envía y no tiene buzón).
+const REPLY_TO = process.env.CONTACT_EMAIL || undefined;
 const PUBLIC_APP_URL = process.env.PUBLIC_APP_URL || "http://localhost:3001";
 
 function euros(cents) {
@@ -73,6 +76,7 @@ export async function sendTicketEmail({ to, buyerName, tickets, event }) {
   try {
     await resend.emails.send({
       from: FROM,
+      replyTo: REPLY_TO,
       to,
       subject: `Tu entrada para ${event.title}`,
       html,
@@ -136,6 +140,7 @@ export async function sendMerchandiseEmail({ to, buyerName, purchases, merchandi
   try {
     await resend.emails.send({
       from: FROM,
+      replyTo: REPLY_TO,
       to,
       subject: `Tu compra: ${merchandise.name}`,
       html,
@@ -171,6 +176,7 @@ export async function sendPasswordResetEmail({ to, name, code }) {
   try {
     await resend.emails.send({
       from: FROM,
+      replyTo: REPLY_TO,
       to,
       subject: "Tu código para recuperar la contraseña",
       html,
