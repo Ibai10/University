@@ -7,7 +7,7 @@ import { Router } from "express";
 export const legalRouter = Router();
 
 const APP = "Fiestum";
-const CONTACT = process.env.CONTACT_EMAIL || "soporte@fiestum.es";
+const CONTACT = process.env.CONTACT_EMAIL || "fiestumspain@gmail.com";
 const UPDATED = "diciembre de 2026";
 
 function page(title, body) {
