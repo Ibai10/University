@@ -43,6 +43,7 @@ app.get("/api/health", (req, res) => {
   res.json({ ok: true, service: "fiestum-backend" });
 });
 
+app.use("/static", express.static(new URL("./public", import.meta.url).pathname, { maxAge: "7d" }));
 app.use("/api/auth", authRouter);
 app.use("/api/events", eventsRouter);
 app.use("/api/me", meRouter);

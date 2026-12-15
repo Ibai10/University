@@ -45,7 +45,7 @@ export async function sendTicketEmail({ to, buyerName, tickets, event }) {
     <div style="background:#050B1E;padding:32px 16px;font-family:Helvetica,Arial,sans-serif;">
       <div style="max-width:480px;margin:0 auto;background:#0C1730;border-radius:16px;overflow:hidden;border:1px solid #22355C;">
         <div style="padding:28px 28px 20px;text-align:center;">
-          <div style="width:48px;height:48px;border-radius:24px;background:#E91E8C;display:inline-flex;align-items:center;justify-content:center;font-size:24px;line-height:48px;margin-bottom:12px;">🎟️</div>
+          <img src="${PUBLIC_APP_URL}/static/fiestum-mark.png" width="56" alt="Fiestum" style="display:block;margin:0 auto 12px;border:0;">
           <h1 style="color:#F5F1E8;font-size:22px;margin:0 0 4px;">¡Esta${count > 1 ? "s son tus entradas" : " es tu entrada"}!</h1>
           <p style="color:#8B96C4;font-size:14px;margin:0;">Hola ${buyerName || ""}, gracias por tu compra.</p>
         </div>
@@ -111,7 +111,7 @@ export async function sendMerchandiseEmail({ to, buyerName, purchases, merchandi
     <div style="background:#050B1E;padding:32px 16px;font-family:Helvetica,Arial,sans-serif;">
       <div style="max-width:480px;margin:0 auto;background:#0C1730;border-radius:16px;overflow:hidden;border:1px solid #22355C;">
         <div style="padding:28px 28px 20px;text-align:center;">
-          <div style="width:48px;height:48px;border-radius:24px;background:#E91E8C;display:inline-flex;align-items:center;justify-content:center;font-size:24px;line-height:48px;margin-bottom:12px;">🛍️</div>
+          <img src="${PUBLIC_APP_URL}/static/fiestum-mark.png" width="56" alt="Fiestum" style="display:block;margin:0 auto 12px;border:0;">
           <h1 style="color:#F5F1E8;font-size:22px;margin:0 0 4px;">¡Gracias por tu compra!</h1>
           <p style="color:#8B96C4;font-size:14px;margin:0;">Hola ${buyerName || ""}, esto es lo que has comprado.</p>
         </div>
