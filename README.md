@@ -1161,3 +1161,16 @@ backend/
   (`nickname = NULL`) — no se les pide rellenarlo a la fuerza. Si algún
   día hace falta, el paso natural es una pantalla de "completa tu perfil"
   que se muestre una vez a quien inicie sesión sin nickname todavía.
+
+
+## Eliminar cuenta y páginas legales
+
+- `DELETE /api/me` (auth, body `{ password }`): anonimiza la cuenta
+  (email `deleted-<id>@deleted.invalid`, nombre "Cuenta eliminada", sin
+  nickname, contraseña invalidada, `deleted_at`) y quita sus asignaciones de
+  validador/RRPP/residencia/facultad. Las entradas y compras se conservan
+  anonimizadas. Admin y organizador reciben 403 (los gestiona un admin).
+  `requireAuth` rechaza usuarios con `deleted_at` (401).
+- `GET /api/legal/privacidad` y `GET /api/legal/eliminar-cuenta`: HTML
+  público para Google Play. Variable opcional `CONTACT_EMAIL`.
+- Renombrado a Fiestum: `EMAIL_FROM` por defecto, nombre en Redsys, health.

@@ -29,7 +29,7 @@ export async function requireAuth(req, res, next) {
 
   try {
     const { rows } = await pool.query(
-      "SELECT id, role, residencia_id, facultad_id, organizer_venue_id FROM users WHERE id = $1",
+      "SELECT id, role, residencia_id, facultad_id, organizer_venue_id FROM users WHERE id = $1 AND deleted_at IS NULL",
       [payload.id]
     );
     if (rows.length === 0) {
@@ -82,7 +82,7 @@ export async function optionalAuth(req, res, next) {
   try {
     const payload = verifyToken(token);
     const { rows } = await pool.query(
-      "SELECT id, role, residencia_id, facultad_id, organizer_venue_id FROM users WHERE id = $1",
+      "SELECT id, role, residencia_id, facultad_id, organizer_venue_id FROM users WHERE id = $1 AND deleted_at IS NULL",
       [payload.id]
     );
     req.user = rows[0]

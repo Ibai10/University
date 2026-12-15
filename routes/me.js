@@ -3,6 +3,8 @@ import { pool } from "../db.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { getPointsBalance, POINTS_PER_EURO, POINTS_PER_EURO_DISCOUNT } from "../loyalty.js";
 import { hasEventEnded } from "../eventTiming.js";
+import { verifyPassword, hashPassword } from "../auth.js";
+import crypto from "node:crypto";
 
 export const meRouter = Router();
 
@@ -151,5 +153,57 @@ meRouter.get("/merchandise-rrpp-sales", requireAuth, async (req, res, next) => {
     );
   } catch (err) {
     next(err);
+  }
+});
+
+// DELETE /api/me
+// Elimina la cuenta del usuario autenticado (requisito de Google Play).
+// Pide la contraseña como confirmación. No se borra la fila: las entradas,
+// pedidos y compras de merchandising la referencian (y hay que conservarlos
+// por obligaciones contables), así que se ANONIMIZA — email, nombre y
+// nickname se sustituyen, la contraseña se invalida y se quitan todas sus
+// asignaciones (validador, RRPP, residencia, facultad, discoteca).
+// Admins y organizadores no pueden borrarse solos: tiene que hacerlo/
+// reasignarlo un admin, para no dejar una discoteca o la plataforma sin gestor.
+meRouter.delete("/", requireAuth, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const { password } = req.body || {};
+    if (!password) {
+      return res.status(400).json({ error: "Escribe tu contraseña para confirmar." });
+    }
+    const { rows } = await client.query("SELECT id, role, password_hash, password_salt FROM users WHERE id = $1", [req.user.id]);
+    const row = rows[0];
+    if (!row || !verifyPassword(password, row.password_hash, row.password_salt)) {
+      return res.status(401).json({ error: "Contraseña incorrecta." });
+    }
+    if (row.role === "admin" || row.role === "organizador") {
+      return res.status(403).json({
+        error: "Las cuentas de administrador y organizador no se pueden eliminar desde la app. Escríbenos y lo gestionamos.",
+      });
+    }
+
+    const randomPassword = hashPassword(crypto.randomBytes(24).toString("hex"));
+    await client.query("BEGIN");
+    await client.query("DELETE FROM venue_validators WHERE validator_id = $1", [row.id]);
+    await client.query("DELETE FROM event_rrpp WHERE rrpp_id = $1", [row.id]);
+    await client.query("DELETE FROM merchandise_rrpp WHERE rrpp_id = $1", [row.id]);
+    await client.query(
+      `UPDATE users SET
+         email = $2, name = 'Cuenta eliminada', nickname = NULL,
+         password_hash = $3, password_salt = $4,
+         reset_code_hash = NULL, reset_code_salt = NULL, reset_code_expires_at = NULL, reset_code_attempts = 0,
+         role = 'comprador', residencia_id = NULL, facultad_id = NULL, organizer_venue_id = NULL,
+         deleted_at = now()
+       WHERE id = $1`,
+      [row.id, `deleted-${row.id}@deleted.invalid`, randomPassword.hash, randomPassword.salt]
+    );
+    await client.query("COMMIT");
+    res.json({ ok: true });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    next(err);
+  } finally {
+    client.release();
   }
 });

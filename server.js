@@ -4,6 +4,7 @@ import { initDb } from "./db.js";
 import { authRouter } from "./routes/auth.js";
 import { eventsRouter } from "./routes/events.js";
 import { meRouter } from "./routes/me.js";
+import { legalRouter } from "./routes/legal.js";
 import { ticketVerifyRouter } from "./routes/tickets.js";
 import { venuesRouter } from "./routes/venues.js";
 import { provincesRouter } from "./routes/provinces.js";
@@ -39,12 +40,13 @@ app.use((req, res, next) => {
 });
 
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true, service: "festeo-backend" });
+  res.json({ ok: true, service: "fiestum-backend" });
 });
 
 app.use("/api/auth", authRouter);
 app.use("/api/events", eventsRouter);
 app.use("/api/me", meRouter);
+app.use("/api/legal", legalRouter);
 app.use("/api/tickets", ticketVerifyRouter);
 app.use("/api/venues", venuesRouter);
 app.use("/api/provinces", provincesRouter);
