@@ -153,3 +153,58 @@ export function isApproved(params) {
   const code = Number(params?.Ds_Response);
   return Number.isInteger(code) && code >= 0 && code <= 99;
 }
+
+// ---------------------------------------------------------------------
+// Devoluciones (TransactionType 3) por la API REST de Redsys. El comercio
+// llama directamente al servidor de Redsys (sin pasar por el navegador del
+// cliente) indicando el pedido original y el importe a devolver. Una
+// devolución correcta responde Ds_Response "0900".
+// REDSYS_REFUND_URL permite apuntar a otro servidor (p. ej. uno simulado
+// para pruebas).
+const REST_URLS = {
+  test: "https://sis-t.redsys.es:25443/sis/rest/trataPeticionREST",
+  production: "https://sis.redsys.es/sis/rest/trataPeticionREST",
+};
+
+export async function refundPayment({ orderCode, amountCents }) {
+  const { merchantCode, terminal, secretKey, environment } = getConfig();
+  const url = process.env.REDSYS_REFUND_URL || REST_URLS[environment];
+
+  const params = {
+    DS_MERCHANT_AMOUNT: String(amountCents),
+    DS_MERCHANT_CURRENCY: "978",
+    DS_MERCHANT_MERCHANTCODE: merchantCode,
+    DS_MERCHANT_ORDER: orderCode,
+    DS_MERCHANT_TERMINAL: terminal,
+    DS_MERCHANT_TRANSACTIONTYPE: "3",
+  };
+  const merchantParameters = Buffer.from(JSON.stringify(params), "utf8").toString("base64");
+  const body = {
+    Ds_SignatureVersion: "HMAC_SHA256_V1",
+    Ds_MerchantParameters: merchantParameters,
+    Ds_Signature: hmacSha256Base64(merchantParameters, orderCode, secretKey),
+  };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const json = await response.json().catch(() => null);
+    if (!json) return { ok: false, reason: `respuesta_no_valida_http_${response.status}` };
+    if (json.errorCode) return { ok: false, reason: String(json.errorCode) };
+
+    const result = verifyNotification(json);
+    if (!result) return { ok: false, reason: "firma_de_respuesta_invalida" };
+    const ok = String(result.Ds_Response) === "0900";
+    return { ok, reason: ok ? "0900" : `Ds_Response_${result.Ds_Response}` };
+  } catch (err) {
+    return { ok: false, reason: err.name === "AbortError" ? "timeout" : `error_de_red: ${err.message}` };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}

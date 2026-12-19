@@ -284,7 +284,7 @@ export async function initDb() {
       -- al confirmar Redsys), así que hace falta guardarlo en el pedido
       -- para poder ponerlo luego en cada entrada.
       sold_by_rrpp_id INTEGER REFERENCES users(id),
-      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','failed')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','failed','refunding','refunded','refund_failed')),
       redsys_response TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       paid_at TIMESTAMPTZ
@@ -417,6 +417,21 @@ export async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS nickname TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'comprador';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+    -- Devoluciones al cancelar una fiesta: el pedido pasa por
+    -- refunding -> refunded (o refund_failed si Redsys lo rechaza).
+    ALTER TABLE payment_orders DROP CONSTRAINT IF EXISTS payment_orders_status_check;
+    ALTER TABLE payment_orders ADD CONSTRAINT payment_orders_status_check
+      CHECK (status IN ('pending','paid','failed','refunding','refunded','refund_failed'));
+    ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
+    ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS refund_response TEXT;
+    ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS refund_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS refund_attempted_at TIMESTAMPTZ;
+    ALTER TABLE tickets ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
+    -- Descripción de cada tipo de entrada y horario en el que se puede
+    -- validar (formato HH:MM, hora de Madrid; ambos NULL = sin restricción).
+    ALTER TABLE ticket_types ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+    ALTER TABLE ticket_types ADD COLUMN IF NOT EXISTS valid_from TEXT;
+    ALTER TABLE ticket_types ADD COLUMN IF NOT EXISTS valid_until TEXT;
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS order_id TEXT;
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS sold_by_rrpp_id INTEGER REFERENCES users(id);
     ALTER TABLE tickets ADD COLUMN IF NOT EXISTS ticket_type_id INTEGER REFERENCES ticket_types(id);

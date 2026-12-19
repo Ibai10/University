@@ -5,7 +5,8 @@ import { requireAuth, requireRole, optionalAuth } from "../middleware/requireAut
 import { sendTicketEmail } from "../email.js";
 import { formatDateLabel } from "../dateFormat.js";
 import { generateOrderCode } from "../redsys.js";
-import { hasEventEnded } from "../eventTiming.js";
+import { refundEvent, refundOrder } from "../refunds.js";
+import { hasEventEnded, isValidTimeString } from "../eventTiming.js";
 import {
   getPointsBalance,
   discountForPoints,
@@ -61,6 +62,10 @@ async function getAssignedRrppEventIds(user) {
 // Cada tipo de entrada de una fiesta, con sus propias estadísticas
 // (vendidas/disponibles) calculadas por separado — el aforo y las ventas
 // de un tipo nunca se mezclan con las de otro, cada uno tiene el suyo.
+// Comisión por defecto (%) al crear una fiesta o un tipo de entrada si no se
+// indica otra. El organizador puede elegir entre 0 y 20.
+const DEFAULT_COMMISSION_PERCENT = 6;
+
 async function ticketTypesWithStats(eventId) {
   const { rows: types } = await pool.query(
     "SELECT * FROM ticket_types WHERE event_id = $1 ORDER BY sort_order ASC, id ASC",
@@ -194,6 +199,14 @@ export async function confirmPaidOrder(orderCode) {
   const eventResult = await pool.query("SELECT * FROM events WHERE id = $1", [order.event_id]);
   const event = eventResult.rows[0];
 
+  // Si la fiesta se canceló mientras el cliente pagaba, no se crean
+  // entradas: se da el pedido por cobrado y se devuelve el dinero al momento.
+  if (event.status === "cancelled") {
+    await pool.query("UPDATE payment_orders SET status = 'paid', paid_at = now() WHERE id = $1", [order.id]);
+    refundOrder(order.id).catch((err) => console.error("[refund] Error devolviendo pedido de fiesta cancelada:", err.message));
+    return { order: { ...order, status: "paid" }, tickets: [] };
+  }
+
   const ticketTypeResult = await pool.query("SELECT * FROM ticket_types WHERE id = $1", [order.ticket_type_id]);
   const ticketType = ticketTypeResult.rows[0];
 
@@ -226,7 +239,7 @@ export async function confirmPaidOrder(orderCode) {
        RETURNING *`,
       [event.id, ticketType.id, order.buyer_id, unitPrice, code, order.order_code, order.sold_by_rrpp_id, order.sold_by_rrpp_id ? "referral" : null]
     );
-    tickets.push({ ...ticketResult.rows[0], ticket_type_name: ticketType.name });
+    tickets.push({ ...ticketResult.rows[0], ticket_type_name: ticketType.name, valid_from: ticketType.valid_from, valid_until: ticketType.valid_until });
   }
 
   await pool.query("UPDATE payment_orders SET status = 'paid', paid_at = now() WHERE id = $1", [order.id]);
@@ -574,7 +587,7 @@ eventsRouter.post("/", requireAuth, requireRole("organizador", "admin"), async (
     // verdad se le cobra al comprador. price_cents (el campo que usa
     // todo el resto del sistema: cobro, ingresos, Redsys) es siempre ese
     // precio final ya con la comisión aplicada.
-    const commissionPercent = req.body?.commission_percent === undefined ? 0 : Number(req.body.commission_percent);
+    const commissionPercent = req.body?.commission_percent === undefined ? DEFAULT_COMMISSION_PERCENT : Number(req.body.commission_percent);
     if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 20) {
       return res.status(400).json({ error: "commission_percent debe ser un número entre 0 y 20." });
     }
@@ -723,7 +736,7 @@ eventsRouter.post("/:id/purchase", requireAuth, requireRole("comprador", "organi
          RETURNING *`,
         [event.id, ticketType.id, req.user.id, ticketType.price_cents, code, orderId, soldByRrppId, soldByRrppId ? "referral" : null]
       );
-      tickets.push({ ...rows[0], ticket_type_name: ticketType.name });
+      tickets.push({ ...rows[0], ticket_type_name: ticketType.name, valid_from: ticketType.valid_from, valid_until: ticketType.valid_until });
     }
 
     // El email se envía después de confirmar la compra, y un fallo aquí no
@@ -829,7 +842,7 @@ eventsRouter.post("/:id/cash-sale", requireAuth, requireRole("rrpp", "admin"), a
          RETURNING *`,
         [event.id, ticketType.id, buyerId, ticketType.price_cents, code, orderId, req.user.id]
       );
-      const ticket = { ...rows[0], ticket_type_name: ticketType.name };
+      const ticket = { ...rows[0], ticket_type_name: ticketType.name, valid_from: ticketType.valid_from, valid_until: ticketType.valid_until };
       created.push(ticket);
 
       const buyer = buyersById.get(buyerId);
@@ -1003,6 +1016,35 @@ eventsRouter.get("/:id/ticket-types", optionalAuth, async (req, res, next) => {
   }
 });
 
+// Descripción y horario de validación (opcionales) de un tipo de entrada.
+// Devuelve { error } o los valores ya limpios. En una edición, "undefined"
+// significa "no tocar"; "" o null significa "quitar".
+function parseTypeExtras(body, { partial }) {
+  const out = {};
+  if (body?.description !== undefined || !partial) {
+    const description = String(body?.description ?? "").trim();
+    if (description.length > 200) return { error: "La descripción es demasiado larga (máximo 200 caracteres)." };
+    out.description = description;
+  }
+  const touchesWindow = body?.valid_from !== undefined || body?.valid_until !== undefined;
+  if (touchesWindow || !partial) {
+    const from = body?.valid_from ? String(body.valid_from).trim() : null;
+    const until = body?.valid_until ? String(body.valid_until).trim() : null;
+    if ((from && !until) || (!from && until)) {
+      return { error: "El horario necesita hora de inicio y de fin (o ninguna de las dos)." };
+    }
+    if (from && (!isValidTimeString(from) || !isValidTimeString(until))) {
+      return { error: "Las horas del horario deben tener formato HH:MM (por ejemplo 23:30)." };
+    }
+    if (from && from === until) {
+      return { error: "La hora de inicio y la de fin del horario no pueden ser iguales." };
+    }
+    out.valid_from = from;
+    out.valid_until = until;
+  }
+  return { values: out };
+}
+
 // POST /api/events/:id/ticket-types
 // Añade un tipo de entrada nuevo a una fiesta ya publicada (por ejemplo,
 // "VIP" además del "Normal" que ya trae desde que se creó) — solo el
@@ -1034,7 +1076,7 @@ eventsRouter.post("/:id/ticket-types", requireAuth, requireRole("organizador", "
     if (!Number.isInteger(cap) || cap <= 0) {
       return res.status(400).json({ error: "capacity debe ser un entero mayor que 0." });
     }
-    const commissionPercent = req.body?.commission_percent === undefined ? 0 : Number(req.body.commission_percent);
+    const commissionPercent = req.body?.commission_percent === undefined ? DEFAULT_COMMISSION_PERCENT : Number(req.body.commission_percent);
     if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 20) {
       return res.status(400).json({ error: "commission_percent debe ser un número entre 0 y 20." });
     }
@@ -1043,11 +1085,14 @@ eventsRouter.post("/:id/ticket-types", requireAuth, requireRole("organizador", "
     const existingCount = await pool.query("SELECT COUNT(*) AS n FROM ticket_types WHERE event_id = $1", [event.id]);
     const sortOrder = Number(existingCount.rows[0].n);
 
+    const extras = parseTypeExtras(req.body, { partial: false });
+    if (extras.error) return res.status(400).json({ error: extras.error });
+
     const { rows } = await pool.query(
-      `INSERT INTO ticket_types (event_id, name, price_cents, base_price_cents, commission_percent, capacity, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO ticket_types (event_id, name, price_cents, base_price_cents, commission_percent, capacity, sort_order, description, valid_from, valid_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
-      [event.id, name, priceCents, basePriceCents, commissionPercent, cap, sortOrder]
+      [event.id, name, priceCents, basePriceCents, commissionPercent, cap, sortOrder, extras.values.description, extras.values.valid_from, extras.values.valid_until]
     );
     res.status(201).json({ ...rows[0], sold: 0, validated: 0, available: cap });
   } catch (err) {
@@ -1119,6 +1164,10 @@ eventsRouter.patch("/:id/ticket-types/:typeId", requireAuth, requireRole("organi
       }
       updates.capacity = cap;
     }
+
+    const extras = parseTypeExtras(req.body, { partial: true });
+    if (extras.error) return res.status(400).json({ error: extras.error });
+    Object.assign(updates, extras.values);
 
     const fields = Object.keys(updates);
     if (fields.length === 0) {
@@ -1363,7 +1412,60 @@ eventsRouter.patch("/:id/cancel", requireAuth, requireRole("organizador", "admin
     }
 
     const updated = await pool.query("UPDATE events SET status = 'cancelled' WHERE id = $1 RETURNING *", [event.id]);
-    res.json(await withAvailability(updated.rows[0]));
+
+    // Al cancelar se devuelve el dinero a todos los compradores: tarjeta
+    // por Redsys, efectivo marcado para que el RRPP lo devuelva. Si alguna
+    // devolución falla, la fiesta queda cancelada igualmente y se puede
+    // reintentar (POST /:id/refunds/retry).
+    const refunds = await refundEvent(event.id);
+    res.json({ ...(await withAvailability(updated.rows[0])), refunds });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/events/:id/refunds/retry
+// Reintenta las devoluciones que fallaron al cancelar una fiesta.
+eventsRouter.post("/:id/refunds/retry", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = rows[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es de tu discoteca." });
+    }
+    if (event.status !== "cancelled") {
+      return res.status(409).json({ error: "Solo se pueden devolver entradas de una fiesta cancelada." });
+    }
+    res.json(await refundEvent(event.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/events/:id/refunds
+// Estado de las devoluciones de una fiesta cancelada.
+eventsRouter.get("/:id/refunds", requireAuth, requireRole("organizador", "admin"), async (req, res, next) => {
+  try {
+    const { rows: ev } = await pool.query("SELECT * FROM events WHERE id = $1", [req.params.id]);
+    const event = ev[0];
+    if (!event) return res.status(404).json({ error: "Evento no encontrado." });
+    if (!(await canManageEvent(req, event))) {
+      return res.status(403).json({ error: "Esta fiesta no es de tu discoteca." });
+    }
+    const { rows } = await pool.query(
+      `SELECT status, COUNT(*) AS orders, COALESCE(SUM(amount_cents), 0) AS cents
+       FROM payment_orders WHERE event_id = $1 AND status IN ('paid','refunding','refunded','refund_failed')
+       GROUP BY status`,
+      [event.id]
+    );
+    const by = (st) => rows.find((r) => r.status === st);
+    res.json({
+      refundedOrders: Number(by("refunded")?.orders || 0),
+      refundedCents: Number(by("refunded")?.cents || 0),
+      pendingOrders: Number(by("paid")?.orders || 0) + Number(by("refunding")?.orders || 0) + Number(by("refund_failed")?.orders || 0),
+      failedOrders: Number(by("refund_failed")?.orders || 0),
+    });
   } catch (err) {
     next(err);
   }

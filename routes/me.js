@@ -20,7 +20,8 @@ meRouter.get("/tickets", requireAuth, async (req, res, next) => {
          tickets.code, tickets.status, tickets.purchased_at,
          events.id AS event_id, events.title, events.category,
          events.location, events.event_date, events.event_time, events.end_time,
-         ticket_types.name AS ticket_type_name
+         ticket_types.name AS ticket_type_name, ticket_types.description AS ticket_type_description,
+         ticket_types.valid_from, ticket_types.valid_until
        FROM tickets
        JOIN events ON events.id = tickets.event_id
        LEFT JOIN ticket_types ON ticket_types.id = tickets.ticket_type_id
@@ -100,19 +101,51 @@ meRouter.get("/rrpp-sales", requireAuth, async (req, res, next) => {
        ORDER BY events.event_date DESC, events.event_time DESC`,
       [req.user.id]
     );
-    res.json(
-      rows.map((r) => ({
-        eventId: r.event_id,
-        title: r.title,
-        category: r.category,
-        eventDate: r.event_date,
-        eventTime: r.event_time,
-        status: r.status,
-        count: Number(r.count),
-        cashCount: Number(r.cash_count),
-        referralCount: Number(r.referral_count),
-      }))
+    // Efectivo que este RRPP debe devolver: ventas en efectivo de fiestas
+    // que se cancelaron después.
+    const { rows: refundRows } = await pool.query(
+      `SELECT events.id AS event_id, events.title, events.category, events.event_date, events.event_time,
+              COUNT(*) AS refund_count, COALESCE(SUM(tickets.total_cents), 0) AS refund_cents
+       FROM tickets
+       JOIN events ON events.id = tickets.event_id
+       WHERE tickets.sold_by_rrpp_id = $1 AND tickets.rrpp_sale_type = 'cash' AND tickets.status = 'refunded'
+       GROUP BY events.id, events.title, events.category, events.event_date, events.event_time`,
+      [req.user.id]
     );
+    const refundByEvent = new Map(refundRows.map((r) => [r.event_id, r]));
+    const items = rows.map((r) => ({
+      eventId: r.event_id,
+      title: r.title,
+      category: r.category,
+      eventDate: r.event_date,
+      eventTime: r.event_time,
+      status: r.status,
+      count: Number(r.count),
+      cashCount: Number(r.cash_count),
+      referralCount: Number(r.referral_count),
+      cashRefundCount: Number(refundByEvent.get(r.event_id)?.refund_count || 0),
+      cashRefundCents: Number(refundByEvent.get(r.event_id)?.refund_cents || 0),
+    }));
+    // Fiestas cuyas entradas en efectivo se devolvieron todas: ya no salen
+    // arriba (solo cuentan entradas válidas/usadas) pero hay que enseñarlas.
+    for (const [eventId, r] of refundByEvent) {
+      if (!items.some((i) => i.eventId === eventId)) {
+        items.push({
+          eventId,
+          title: r.title,
+          category: r.category,
+          eventDate: r.event_date,
+          eventTime: r.event_time,
+          status: "cancelled",
+          count: 0,
+          cashCount: 0,
+          referralCount: 0,
+          cashRefundCount: Number(r.refund_count),
+          cashRefundCents: Number(r.refund_cents),
+        });
+      }
+    }
+    res.json(items);
   } catch (err) {
     next(err);
   }

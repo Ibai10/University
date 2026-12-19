@@ -36,6 +36,7 @@ export async function sendTicketEmail({ to, buyerName, tickets, event }) {
       return `
         <div style="background:#050B1E;border:1px solid #22355C;border-radius:12px;padding:14px;margin-top:${i === 0 ? "20" : "10"}px;">
           <p style="color:#8B96C4;font-size:12px;margin:0 0 8px;">Entrada ${i + 1} de ${count}${ticket.ticket_type_name ? ` · ${ticket.ticket_type_name}` : ""} · <span style="font-family:monospace;color:#E91E8C;">${ticket.code}</span></p>
+          ${ticket.valid_from && ticket.valid_until ? `<p style="color:#F0553D;font-size:12px;margin:0 0 8px;">Válida solo de ${ticket.valid_from} a ${ticket.valid_until}</p>` : ""}
           <a href="${viewUrl}" style="display:block;text-align:center;background:#E91E8C;color:#050B1E;font-weight:bold;font-size:14px;text-decoration:none;padding:12px;border-radius:999px;">
             Ver esta entrada y su QR
           </a>
@@ -183,5 +184,42 @@ export async function sendPasswordResetEmail({ to, name, code }) {
     });
   } catch (err) {
     console.error("[email] No se pudo enviar el correo de recuperación:", err.message);
+  }
+}
+
+// Aviso de fiesta cancelada y dinero devuelto.
+export async function sendRefundEmail({ to, buyerName, eventTitle, amountCents, quantity }) {
+  if (!resend) {
+    console.log(`[email] RESEND_API_KEY no configurada — no se envía aviso de devolución a ${to}.`);
+    return;
+  }
+  const html = `
+    <div style="background:#050B1E;padding:32px 16px;font-family:Helvetica,Arial,sans-serif;">
+      <div style="max-width:480px;margin:0 auto;background:#0C1730;border-radius:16px;overflow:hidden;border:1px solid #22355C;">
+        <div style="padding:28px;text-align:center;">
+          <img src="${PUBLIC_APP_URL}/static/fiestum-mark.png" width="56" alt="Fiestum" style="display:block;margin:0 auto 12px;border:0;">
+          <h1 style="color:#F5F1E8;font-size:20px;margin:0 0 8px;">Fiesta cancelada</h1>
+          <p style="color:#8B96C4;font-size:14px;margin:0 0 20px;">Hola ${buyerName || ""}, lamentamos informarte de que <b style="color:#F5F1E8;">${eventTitle}</b> se ha cancelado.</p>
+          <div style="background:#050B1E;border:1px solid #22355C;border-radius:12px;padding:16px;">
+            <p style="color:#8B96C4;font-size:13px;margin:0 0 4px;">Te devolvemos ${quantity} entrada${quantity > 1 ? "s" : ""}</p>
+            <p style="color:#E91E8C;font-size:24px;font-weight:bold;margin:0;">${euros(amountCents)}€</p>
+          </div>
+          <p style="color:#8B96C4;font-size:12px;margin-top:20px;">
+            El importe vuelve a la misma tarjeta con la que pagaste. Según tu banco, puede tardar unos días en aparecer.
+          </p>
+        </div>
+      </div>
+    </div>
+  `;
+  try {
+    await resend.emails.send({
+      from: FROM,
+      replyTo: REPLY_TO,
+      to,
+      subject: `Fiesta cancelada: te devolvemos tu dinero (${eventTitle})`,
+      html,
+    });
+  } catch (err) {
+    console.error("[email] No se pudo enviar el aviso de devolución:", err.message);
   }
 }

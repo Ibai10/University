@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { pool } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/requireAuth.js";
 import { formatDateLabel } from "../dateFormat.js";
-import { hasEventEnded } from "../eventTiming.js";
+import { hasEventEnded, ticketWindowStatus } from "../eventTiming.js";
 
 export const ticketVerifyRouter = Router();
 
@@ -20,8 +20,8 @@ ticketVerifyRouter.post("/:code/checkin", requireAuth, requireRole("organizador"
 
     const { rows } = await pool.query(
       `SELECT tickets.*, events.title AS event_title, events.organizer_id, events.category,
-              events.event_date, events.event_time, events.end_time, events.location,
-              ticket_types.name AS ticket_type_name
+              events.event_date, events.event_time, events.end_time, events.location, events.status AS event_status,
+              ticket_types.name AS ticket_type_name, ticket_types.valid_from, ticket_types.valid_until
        FROM tickets
        JOIN events ON events.id = tickets.event_id
        LEFT JOIN ticket_types ON ticket_types.id = tickets.ticket_type_id
@@ -67,12 +67,29 @@ ticketVerifyRouter.post("/:code/checkin", requireAuth, requireRole("organizador"
     if (ticket.status === "refunded") {
       return res.status(409).json({ error: "Esta entrada fue reembolsada y ya no es válida." });
     }
+    if (ticket.event_status === "cancelled") {
+      return res.status(409).json({ error: "Esta fiesta se ha cancelado. La entrada ya no es válida." });
+    }
     // Comprobamos esto DESPUÉS de "ya usada"/"reembolsada" a propósito —
     // si alguien intenta re-escanear una entrada ya validada, el aviso
     // más útil para quien está en la puerta sigue siendo "ya se validó",
     // no "la fiesta ya terminó".
     if (hasEventEnded(ticket)) {
       return res.status(409).json({ error: "La fiesta ya ha terminado. Este código ya no es válido.", eventEnded: true });
+    }
+
+    // Horario propio del tipo de entrada (p. ej. entrada temprana).
+    const windowStatus = ticketWindowStatus(ticket, ticket.valid_from, ticket.valid_until);
+    if (windowStatus) {
+      const range = `${ticket.valid_from} y las ${ticket.valid_until}`;
+      return res.status(409).json({
+        error:
+          windowStatus === "early"
+            ? `Todavía no se puede usar esta entrada (${ticket.ticket_type_name || "tipo de entrada"}): solo vale entre las ${range}.`
+            : `Esta entrada (${ticket.ticket_type_name || "tipo de entrada"}) ya no es válida: solo valía entre las ${range}.`,
+        outsideWindow: true,
+        windowStatus,
+      });
     }
 
     await pool.query("UPDATE tickets SET status = 'used', checked_in_at = now() WHERE id = $1", [ticket.id]);
@@ -107,7 +124,8 @@ ticketVerifyRouter.get("/:code/view", async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT tickets.*, events.title AS event_title, events.category,
               events.location, events.event_date, events.event_time,
-              ticket_types.name AS ticket_type_name
+              ticket_types.name AS ticket_type_name, ticket_types.description AS ticket_type_description,
+              ticket_types.valid_from, ticket_types.valid_until
        FROM tickets
        JOIN events ON events.id = tickets.event_id
        LEFT JOIN ticket_types ON ticket_types.id = tickets.ticket_type_id
@@ -147,6 +165,8 @@ ticketVerifyRouter.get("/:code/view", async (req, res, next) => {
       <img src="${qrDataUrl}" alt="Código QR de la entrada" style="width:220px;height:220px;border-radius:12px;" />
       <p style="color:#E91E8C;font-family:monospace;font-size:16px;letter-spacing:0.05em;margin:16px 0 4px;">${escapeHtml(ticket.code)}</p>
       <p style="color:#8B96C4;font-size:13px;margin:0;">${ticket.quantity} entrada${ticket.quantity > 1 ? "s" : ""}${ticket.ticket_type_name ? ` · ${escapeHtml(ticket.ticket_type_name)}` : ""}</p>
+      ${ticket.ticket_type_description ? `<p style="color:#8B96C4;font-size:12px;margin:6px 0 0;">${escapeHtml(ticket.ticket_type_description)}</p>` : ""}
+      ${ticket.valid_from && ticket.valid_until ? `<p style="color:#F0553D;font-size:13px;margin:6px 0 0;">Válida solo de ${escapeHtml(ticket.valid_from)} a ${escapeHtml(ticket.valid_until)}</p>` : ""}
       ${statusNote}
     </div>
   </div>

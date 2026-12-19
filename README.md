@@ -738,7 +738,7 @@ entradas no se queden válidas para siempre.
 ## Comisión sobre el precio de la entrada
 
 Al publicar, el organizador (o admin) pone el precio **base** de la
-entrada, y elige una comisión de entre **0% y 20%** — se suma encima del
+entrada, y elige una comisión de entre **0% y 20%** (por defecto **6%**) — se suma encima del
 precio base para dar el precio final, que es el que de verdad paga quien
 compra.
 
@@ -1175,3 +1175,41 @@ backend/
   público para Google Play. Variable opcional `CONTACT_EMAIL`.
 - Renombrado a Fiestum: `EMAIL_FROM` por defecto, nombre en Redsys, health.
 - Los correos llevan `replyTo` = `CONTACT_EMAIL`, para que las respuestas lleguen a tu buzón real.
+
+
+## Devoluciones al cancelar una fiesta
+
+`PATCH /api/events/:id/cancel` ya no solo cancela: devuelve el dinero.
+- **Tarjeta (Redsys):** por cada pedido pagado se pide la devolución
+  (TransactionType 3, API REST de Redsys, `refundPayment` en `redsys.js`) por
+  el importe realmente cobrado (tras puntos canjeados). Si Redsys responde
+  `0900`, el pedido pasa a `refunded` y sus entradas a `refunded`; si no,
+  queda `refund_failed` y las entradas siguen como estaban.
+- **Puntos:** se devuelven los canjeados y se retiran los ganados con ese
+  pedido (solo los que aún le queden al comprador).
+- **Efectivo de RRPP / entradas sin pedido:** pasan a `refunded`; el RRPP ve
+  en "Mis ventas" cuánto efectivo debe devolver (`cashRefundCount/Cents` en
+  `GET /api/me/rrpp-sales`).
+- **Correo:** el comprador recibe un aviso con el importe.
+- `POST /api/events/:id/refunds/retry` reintenta las fallidas;
+  `GET /api/events/:id/refunds` da el estado. No se vuelve a devolver un
+  pedido ya devuelto.
+- Un pago que llega con la fiesta ya cancelada no crea entradas y se devuelve.
+- Las entradas de una fiesta cancelada no se pueden validar en puerta.
+- Variable opcional `REDSYS_REFUND_URL` (servidor Redsys simulado en pruebas).
+- Probado contra un Redsys simulado; la devolución real hay que probarla con
+  tus credenciales de TPV.
+
+
+## Descripción y horario en los tipos de entrada
+
+`ticket_types` tiene `description` (máx. 200 caracteres) y un horario
+opcional `valid_from` / `valid_until` (`HH:MM`, hora de Madrid; o los dos
+vacíos = sin restricción). POST y PATCH de `/api/events/:id/ticket-types` los
+aceptan (en PATCH, `null` o `""` los quita; mandar solo una de las dos horas
+da 400). Una hora anterior a la de inicio de la fiesta se entiende de
+madrugada (p. ej. 01:00 en una fiesta que empieza a las 23:00).
+`POST /api/tickets/:code/checkin` responde 409 con `outsideWindow: true` y
+`windowStatus: "early" | "late"` si se escanea fuera de ese horario. Descripción
+y horario salen también en `GET /api/me/tickets`, en la página pública de la
+entrada y en el correo de la entrada.

@@ -86,3 +86,46 @@ export function hasEventEnded(event) {
   if (!endUTC) return false;
   return Date.now() > endUTC.getTime();
 }
+
+// ---------------------------------------------------------------------
+// Horario de validación de un tipo de entrada (p. ej. "Entrada temprana":
+// solo se puede validar de 23:00 a 00:30).
+//
+// Las horas son de Madrid. Si una hora es "anterior" a la de inicio de la
+// fiesta (p. ej. 01:00 en una fiesta que empieza a las 23:00), se entiende
+// que es de madrugada, ya del día siguiente — igual que la hora de fin.
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+export function isValidTimeString(value) {
+  return typeof value === "string" && TIME_RE.test(value);
+}
+
+function toMinutes(t) {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function dayAfter(dateStr) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+// {start, end} (instantes UTC) en los que vale este tipo de entrada, o
+// null si no tiene horario.
+export function computeTicketWindowUTC(event, validFrom, validUntil) {
+  if (!validFrom || !validUntil) return null;
+  const startMin = toMinutes(event.event_time);
+  const resolve = (t) => madridDateTimeToUTC(toMinutes(t) < startMin ? dayAfter(event.event_date) : event.event_date, t);
+  const start = resolve(validFrom);
+  let end = resolve(validUntil);
+  if (end.getTime() <= start.getTime()) end = new Date(end.getTime() + 24 * 60 * 60 * 1000);
+  return { start, end };
+}
+
+// null si se puede validar ahora; si no, "early" | "late".
+export function ticketWindowStatus(event, validFrom, validUntil, now = Date.now()) {
+  const window = computeTicketWindowUTC(event, validFrom, validUntil);
+  if (!window) return null;
+  if (now < window.start.getTime()) return "early";
+  if (now > window.end.getTime()) return "late";
+  return null;
+}
